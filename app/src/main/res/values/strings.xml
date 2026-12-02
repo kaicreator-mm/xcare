@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">位置记录</string>
+
+    <string name="notif_channel_name">采集服务</string>
+    <string name="notif_channel_desc">后台持续采集位置等数据时显示的常驻通知</string>
+    <string name="notif_title">位置记录运行中</string>
+    <string name="notif_idle">等待下一次采集</string>
+    <string name="notif_last_record">上次定位 %1$s</string>
+
+    <string name="btn_enable">开启采集（授权）</string>
+    <string name="btn_disable">关闭采集</string>
+    <string name="btn_sample_now">立即采集一次</string>
+    <string name="btn_upload_now">立即上报</string>
+    <string name="btn_battery">允许忽略电池优化</string>
+    <string name="btn_notif">开启通知权限</string>
+    <string name="btn_background">授权「始终允许」定位</string>
+    <string name="btn_perms">补齐采集权限</string>
+    <string name="btn_install_update">安装更新 %1$s</string>
+    <string name="btn_save">保存</string>
+
+    <string name="settings_title">服务器设置</string>
+    <string name="hint_url">上报地址（https://…/location/v1/report）</string>
+    <string name="hint_token">接入令牌</string>
+
+    <string name="recent_title">最近记录</string>
+
+    <string name="toast_saved">已保存</string>
+    <string name="toast_bad_url">上报地址需以 http:// 或 https:// 开头</string>
+    <string name="toast_disabled">采集已关闭</string>
+    <string name="toast_need_location">未获得定位权限，无法采集</string>
+    <string name="toast_need_enable">请先开启采集</string>
+    <string name="toast_install_failed">安装失败：%1$s</string>
+
+    <string name="setup_title">后台运行设置</string>
+    <string name="setup_body">为确保灭屏后按时采集、开机后自动恢复，请依次允许：\n\n1. 定位选「始终允许」——开机和升级后才能自动恢复采集\n\n2. 通知权限（Android 13 及以上）\n\n3. 忽略电池优化\n\n小米 / 华为 / OPPO / vivo 等系统还需在应用管理里手动打开「自启动」，并把省电策略设为「无限制」。</string>
+    <string name="setup_go">继续</string>
+    <string name="setup_later">稍后</string>
+    <string name="warn_no_background">⚠ 未授予「始终允许」定位：开机或升级后不会自动恢复采集，需要手动打开一次本应用。</string>
+
+    <string name="status_service_on">● 采集服务：运行中</string>
+    <string name="status_service_off">○ 采集服务：未运行</string>
+    <string name="status_version">App 版本 %1$s</string>
+    <string name="status_version_pending">有新版本 %1$s 已下载，待安装</string>
+    <string name="status_plugins_title">采集插件：</string>
+    <string name="status_plugin_line">%1$s v%2$d（上次 %3$s）</string>
+    <string name="status_plugin_error">　%1$s：%2$s</string>
+
+    <string name="update_channel">应用更新</string>
+    <string name="update_notif_title">位置记录有新版本 %1$s</string>
+    <string name="update_notif_text">已下载，点击安装</string>
+    <string name="update_confirm_title">安装位置记录更新</string>
+    <string name="update_confirm_text">点击此处确认安装</string>
+    <string name="update_need_permission_title">需要允许“安装未知应用”</string>
+    <string name="update_need_permission_body">系统要求先允许本应用安装应用，才能完成更新。如果开关是灰的，请到应用信息页点右上角菜单，选择“允许受限设置”。</string>
+    <string name="update_go">去设置</string>
+    <string name="update_later">稍后</string>
+</resources>

@@ -1,0 +1,21 @@
+# 加到 /etc/caddy/Caddyfile 的 `ci.kaicreator.com:8443 { ... }` 站点块里,
+# 放在末尾的 `reverse_proxy 127.0.0.1:8000`(Woodpecker)之前:
+#
+#   ci.kaicreator.com:8443 {
+#       ...
+#       # BEGIN LOCATION TRACKER INGEST
+#       handle /location/* {
+#           reverse_proxy 127.0.0.1:8790
+#       }
+#       # END LOCATION TRACKER INGEST
+#       encode zstd gzip
+#       reverse_proxy 127.0.0.1:8000
+#   }
+#
+# handle 块互斥且排在兜底的 reverse_proxy 之前,所以 /location/* 不会漏到 Woodpecker。
+# 生效: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && systemctl reload caddy
+	# BEGIN LOCATION TRACKER INGEST
+	handle /location/* {
+		reverse_proxy 127.0.0.1:8790
+	}
+	# END LOCATION TRACKER INGEST

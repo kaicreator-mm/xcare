@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- ===== 权限一次预声明齐全:采集插件自己不申请权限,运行时直接用宿主已有的 ===== -->
+
+    <!-- 定位插件:只要“使用期间”权限,前台服务类型为 location 即可在后台持续取位 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- 「始终允许」定位。有它,开机 / 升级 / 闹钟拉起的定位前台服务才被允许在后台取位:
+         Android 15+ 对只授予“使用期间”的应用,会拒绝这类拉起的定位前台服务转前台(抛 SecurityException)。 -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+
+    <!-- 前台服务(定位类型):后台常驻与后台取位的基础 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+
+    <!-- 开机自启 / 应用升级后自启 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- 采样期间持有唤醒锁(灭屏后 CPU 不被挂起) + 网络访问与网络状态监听 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 基站与 Wi-Fi 插件:Wi-Fi 扫描、电话网络与小区信息 -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- Android 13 起读周围 Wi-Fi 需要“附近设备”(运行时权限) -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
+
+    <!-- 传感器插件:Android 10 起计步需要“身体活动”(运行时权限) -->
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+
+    <!-- 应用与系统信息插件:读取全部已安装应用 -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <!-- 精确闹钟:每个记录周期唤醒一次,同时充当“进程被杀后拉起”的看门狗。
+         33+ 用 USE_EXACT_ALARM(装机即生效);31-32 用 SCHEDULE_EXACT_ALARM(系统默认授予)。 -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+
+    <!-- 引导用户把本应用加入电池优化白名单 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- 33+ 通知权限:仅影响常驻通知是否可见,不影响服务运行 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- 宿主自身更新:安装下载好的 APK(系统仍会要求用户点一次确认) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme">
+
+        <!-- 唯一的界面:首次设置(授权限)与状态查看 -->
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- stopWithTask=false:用户划掉最近任务后服务继续运行 -->
+        <service
+            android:name=".service.TrackerService"
+            android:exported="false"
+            android:foregroundServiceType="location"
+            android:stopWithTask="false" />
+
+        <!-- 周期闹钟落地到这里,而不是直接拉服务:先检查权限/开关,不满足就静默收场 -->
+        <receiver
+            android:name=".service.TickReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 宿主更新安装的结果回调 -->
+        <receiver
+            android:name=".service.InstallResultReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

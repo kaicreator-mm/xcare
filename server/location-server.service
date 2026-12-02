@@ -1,0 +1,18 @@
+# /etc/systemd/system/location-server.service
+# 安装: cp location-server.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now location-server
+[Unit]
+Description=Location tracker ingest server (location-server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /root/location-server/location_server.py --root /root/location-server
+Restart=always
+RestartSec=15
+Environment=PYTHONUNBUFFERED=1
+# 生产 CI 机器上的旁路服务:仅监听 127.0.0.1,经 Caddy 反代对外,不触碰 woodpecker-server 本体
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

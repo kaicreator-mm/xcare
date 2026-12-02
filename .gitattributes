@@ -1,0 +1,9 @@
+# 文本文件一律 LF:服务端脚本和 systemd unit 要在 Linux 上运行,CRLF 会让它们直接失效
+* text=auto eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.apk binary
+*.png binary
+*.zip binary
+*.keystore binary
+*.jks binary

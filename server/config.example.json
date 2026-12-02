@@ -1,0 +1,16 @@
+{
+  "tokens": {
+    "admin": "REPLACE-WITH-RANDOM-ADMIN-TOKEN",
+    "ingest": ["REPLACE-WITH-RANDOM-INGEST-TOKEN"]
+  },
+  "settings": {
+    "recordIntervalMinutes": 10,
+    "uploadIntervalMinutes": 60,
+    "fixTimeoutSeconds": 45,
+    "retentionDays": 30
+  },
+  "deviceSettings": {
+    "<deviceId>": { "recordIntervalMinutes": 5 }
+  },
+  "serverRetentionDays": 365
+}

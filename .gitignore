@@ -1,0 +1,31 @@
+# Gradle / 构建产物
+.gradle/
+build/
+local.properties
+
+# IDE
+.idea/
+*.iml
+.kotlin/
+
+# 产物与密钥
+*.apk
+*.aab
+*.jks
+*.keystore
+server/data/
+server/config.json
+
+# 插件签名私钥:丢了就再也无法给已装的宿主下发新插件,务必离线备份
+signing/plugin-signing.key
+app/src/main/assets/plugins/*.spk
+
+# Go 编译产物
+server-go/location-server
+server-go/location-server-linux
+server-go/location-server.exe
+*.exe~
+
+# Python 缓存
+__pycache__/
+*.pyc

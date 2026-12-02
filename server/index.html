@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>位置记录</title>
+<style>
+  body { font: 14px/1.6 system-ui, "Microsoft YaHei", sans-serif; margin: 24px; color: #222; }
+  table { border-collapse: collapse; margin-top: 12px; }
+  td, th { border: 1px solid #ddd; padding: 6px 10px; text-align: left; white-space: nowrap; }
+  #token { width: 320px; }
+  .muted { color: #888; }
+  .err { color: #b00; }
+  pre { background: #f6f6f6; padding: 8px 12px; display: inline-block; }
+</style>
+</head>
+<body>
+<h1>位置记录</h1>
+<div>
+  管理令牌 <input id="token" type="password"> <button onclick="save()">保存并刷新</button>
+  <span id="msg"></span>
+</div>
+<div id="cfg"></div>
+<div id="out"></div>
+<script>
+const PREFIX = location.pathname.replace(/\/$/, "");
+const KEY = "location_admin_token";
+const $ = (id) => document.getElementById(id);
+$("token").value = localStorage.getItem(KEY) || "";
+
+async function api(path) {
+  const r = await fetch(PREFIX + path, { headers: { Authorization: "Bearer " + $("token").value.trim() } });
+  const j = await r.json();
+  if (!r.ok || !j.ok) throw new Error((j.error && j.error.message) || ("HTTP " + r.status));
+  return j;
+}
+const fmt = (ms) => ms ? new Date(ms).toLocaleString("zh-CN", { hour12: false }) : "—";
+const coord = (lat, lon) => lat == null ? "—" : lat.toFixed(5) + ", " + lon.toFixed(5);
+const acc = (a) => a == null ? "—" : "±" + Math.round(a) + "m";
+const mapLinks = (lat, lon) => lat == null ? "" :
+  `<a target="_blank" href="https://uri.amap.com/marker?position=${lon},${lat}">高德</a> · ` +
+  `<a target="_blank" href="https://www.google.com/maps?q=${lat},${lon}">Google</a>`;
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function load() {
+  $("msg").textContent = "";
+  $("msg").className = "";
+  try {
+    const [{ devices }, { config }] = await Promise.all([api("/devices"), api("/config")]);
+    $("cfg").innerHTML = "<h3>当前全局配置 <span class='muted'>（改 config.json 即生效）</span></h3><pre>" + esc(JSON.stringify(config, null, 2)) + "</pre>";
+    if (!devices.length) { $("out").innerHTML = "<p>还没有设备上报。</p>"; return; }
+    $("out").innerHTML =
+      "<table><tr><th>设备</th><th>名称</th><th>最近定位</th><th>坐标</th><th>精度</th><th>最近上报</th><th>上报时的配置版本</th><th>累计点数</th><th>地图</th><th></th></tr>" +
+      devices.map((d) =>
+        `<tr><td title="${esc(d.device_id)}">${esc(d.device_id.slice(0, 8))}…</td><td>${esc(d.name)}</td>` +
+        `<td>${fmt(d.last_ts)}</td><td>${coord(d.lat, d.lon)}</td><td>${acc(d.acc)}</td><td>${fmt(d.last_seen)}</td>` +
+        `<td>${d.config_version == null ? "—" : new Date(d.config_version * 1000).toLocaleString("zh-CN", { hour12: false })}</td>` +
+        `<td>${d.point_count}</td><td>${mapLinks(d.lat, d.lon)}</td>` +
+        `<td><a href="#" onclick="history('${d.device_id}');return false">历史</a></td></tr>`
+      ).join("") + "</table><div id='hist'></div>";
+  } catch (e) {
+    $("msg").textContent = "加载失败：" + e.message;
+    $("msg").className = "err";
+  }
+}
+
+async function history(id) {
+  const since = Date.now() - 7 * 86400000;
+  const { points } = await api(`/devices/${encodeURIComponent(id)}/points?since=${since}&limit=500`);
+  $("hist").innerHTML = `<h3>${esc(id)} 最近 7 天 <span class='muted'>（最多 500 点，新→旧）</span></h3>` +
+    (points.map((p) =>
+      `<div>${fmt(p.ts)} · ${coord(p.lat, p.lon)} · ${acc(p.acc)} · ${esc(p.provider || "")} ${mapLinks(p.lat, p.lon)}</div>`
+    ).join("") || "<p>无记录</p>");
+}
+
+function save() { localStorage.setItem(KEY, $("token").value.trim()); load(); }
+if ($("token").value) load();
+</script>
+</body>
+</html>
