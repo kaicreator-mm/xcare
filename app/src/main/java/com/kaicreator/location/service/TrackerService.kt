@@ -469,16 +469,19 @@ class TrackerService : Service() {
     }
 
     /**
-     * 排下一次采集:
-     * - 高频(移动):每分钟级精确闹钟(Plan 对齐),这是 AlarmManager 的唯一用途;
-     * - 静止/低频:不挂精确闹钟,记 idleDueAt 交给 15 分钟 WorkManager 地板到点点火;
-     *   低电档再打开计步探针保证"移动优先"。
+     * 排下一次采集,混合双通道:
+     * - 高频(移动)或静止周期 <15 分钟(WorkManager 周期法定下限,地板达不到更细节奏):
+     *   精确闹钟按周期跑——这是 AlarmManager 的主要用途;
+     * - 静止周期 ≥15 分钟:不挂闹钟,由 15 分钟地板到点点火(生产省电形态),
+     *   低电档再开计步探针保证"移动优先";
+     * 两通道都断时互相兜底(地板拉起死服务,闹钟拉起被清任务)。
      */
     private fun scheduleNext() {
         if (!prefs.trackingEnabled) return
         val now = System.currentTimeMillis()
         val cfg = prefs.config
-        if (cfg.adaptive.enabled && !prefs.highFrequency) {
+        val floorSec = FLOOR_PERIOD_SEC
+        if (cfg.adaptive.enabled && !prefs.highFrequency && prefs.idleIntervalMin * 60 >= floorSec) {
             Scheduler.cancel(this)
             prefs.idleDueAt = Plan.nextTickAt(prefs.lastTickAt, prefs.idleIntervalMin * 60, now)
             val low = PowerSnap.read(this).low
@@ -678,6 +681,7 @@ class TrackerService : Service() {
         private const val RETRY_NOT_ELIGIBLE_MS = 30 * 60_000L
         private const val MOTION_PROBE_MAX_LATENCY_US = 10_000_000       // 计步事件允许系统合并 10s 再送
         private const val STEP_TICK_MIN_INTERVAL_MS = 5 * 60_000L        // 探针触发 tick 的限频,防步数风暴
+        const val FLOOR_PERIOD_SEC = 15 * 60                             // 与 Schedule 的 15 分钟地板一致
         private const val LOG_BUDGET_BYTES = 36_000   // 单次上报带的日志上限(服务端还会二次限流)
 
         /** 进程内标志:服务实例是否存活(UI 自愈用) */

@@ -48,7 +48,20 @@
 | 响应 | 无 | + `mergedDevices` 回执 |
 | 归并/日志入库 | 即使伪造字段也被忽略 | 生效 |
 
-灰度矩阵：`pluginRollout.location` 的 v4（自调度版）只留在 0.2.0 设备；0.3.0 内置 **location v5**（瘦回被动采集器，`tools/build-plugins.sh` 版本表），不需要也不应对 0.2.0 设备下发。
+灰度矩阵：0.3.0 内置 location 被动采集器；`pluginRollout.location` 现指向 **v6（粗测先行省电版）**。
+
+### location v6：粗测先行省电（可选升级，同一二进制兼容 0.2.0）
+
+采集时不再每次唤醒 GPS，而是三级策略：
+1. **半周期内已知定位直接复用**（v5 已有）；
+2. **粗测**：只开 network/fused（≤10s，GPS 不上电）与上次位置比对——`CoarsePolicy` 判定：距离 ≤ `coarseGateMeters`(200) 且精度 ≤ `coarseMaxAccMeters`(400) → **记粗点，跳过 GPS**；基站漂移导致粗点不可靠 → 记粗点交给宿主状态机精度过滤（不误判移动，也不白开 GPS）；
+3. **只有疑似移动或首点无历史**才走 GPS 精测（三源同启老流程）。
+
+静止是耗电大头场景，粗点（±30~100m）对轨迹记录足够；移动行为不变。参数经 v2 协议 `adaptive.coarseGateMeters/coarseMaxAccMeters` 服务器可配。
+
+**0.2.0 兼容线可用性**：可用。契约 `CONTRACT_VERSION=1` 不变；0.2.0 宿主 `settings()` 没有新键时，插件自动回落**自存 SharedPreferences**（跨进程持久，比 v4 的内存态+失效自闹钟更可靠）；节奏仍由 0.2.0 宿主 record 驱动。同一 `.spk` 两代宿主通用。是否下发给 HONOR/ZTE 由用户决定（当前 rollout 只含小米与模拟器，二者不在 target → 拿不到 offer）。
+
+⚠️ **灰度已知语义**：`ListOffers` 只对 `文件版本 == rollout.version` 的包做 target 过滤，其它版本的 `.spk` 会无条件出现在 offer 列表——**升级 rollout 后记得删掉 plugins/ 目录里的旧版本文件**（本次 v4→v6 已删 v4）。后续应改为仅下发 rollout 声明的版本。
 
 ### 前端构建与密钥
 

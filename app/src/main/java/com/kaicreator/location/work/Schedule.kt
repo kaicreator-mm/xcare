@@ -21,7 +21,8 @@ import java.util.concurrent.TimeUnit
 internal object Schedule {
     const val FLOOR_WORK = "collect-floor"
     const val UPLOAD_WORK = "upload-net"
-    private const val FLOOR_MINUTES = 15L
+    // 与 TrackerService.FLOOR_PERIOD_SEC 单一来源;低于此周期的静止档走精确闹钟
+    private val FLOOR_MINUTES = com.kaicreator.location.service.TrackerService.FLOOR_PERIOD_SEC / 60L
 
     fun syncFloor(context: Context, enabled: Boolean) {
         try {
