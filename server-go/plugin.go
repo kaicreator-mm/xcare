@@ -71,24 +71,26 @@ func (pm *PluginManager) ListOffers(deviceID string) []PluginOffer {
 			continue
 		}
 
-		// 灰度发布：检查这个插件是否对当前设备可见
+		// 灰度发布:凡在 pluginRollout 声明过的插件,**只下发声明版本的文件**——
+		// 其余版本(含遗留旧 spk)一律跳过,防止升级 rollout 后旧文件全员逃逸下发
 		if rollout, ok := cfg.PluginRollout[name]; ok {
-			if rollout.Version == version {
-				if rollout.RolloutStage == "testing" && len(rollout.TargetDevices) > 0 {
-					// 灰度验证中：只对指定设备可见
-					found := false
-					for _, target := range rollout.TargetDevices {
-						if deviceID == target {
-							found = true
-							break
-						}
-					}
-					if !found {
-						continue // 跳过，不对其它设备可见
+			if rollout.Version != version {
+				continue
+			}
+			if rollout.RolloutStage == "testing" && len(rollout.TargetDevices) > 0 {
+				// 灰度验证中:只对指定设备可见
+				found := false
+				for _, target := range rollout.TargetDevices {
+					if deviceID == target {
+						found = true
+						break
 					}
 				}
-				// released 阶段：对所有设备可见
+				if !found {
+					continue // 跳过,不对其它设备可见
+				}
 			}
+			// released 阶段:声明版本对所有设备可见
 		}
 
 		// 计算 SHA-256
