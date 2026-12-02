@@ -36,7 +36,12 @@ class CollectWorker(context: Context, params: WorkerParameters) : Worker(context
             return Result.success()
         }
         val due = !prefs.highFrequency && prefs.idleDueAt in 1..now
-        if (due || snap.charging) {
+        // 上传到期但处于静止地板模式:tick 没到、闹钟已撤——由这里补一次点火,
+        // 否则积压数据要等下一个采集到期才送出(生产档 idle 120min × upload 60min 最坏拖 2 小时)
+        val db = com.kaicreator.location.data.Db.get(applicationContext)
+        val uploadDue = db.pendingCount() + db.pendingRecordCount() > 0 && now >= prefs.nextAttemptAt
+        if (due || uploadDue || snap.charging) {
+            L.i("floor trigger: collectDue=$due uploadDue=$uploadDue charging=${snap.charging}")
             TrackerService.start(applicationContext, TrackerService.ACTION_TICK)
         }
         return Result.success()
