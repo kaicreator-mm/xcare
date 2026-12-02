@@ -17,6 +17,10 @@
         <span class="label">异常</span>
         <span class="value">{{ errorCount }}</span>
       </div>
+      <div class="stat warn">
+        <span class="label">无诊断</span>
+        <span class="value">{{ noDiagCount }}</span>
+      </div>
     </div>
 
     <table>
@@ -41,10 +45,13 @@
           </td>
           <td>{{ formatTime(d.last_seen) }}</td>
           <td>
-            <span v-if="d.diag?.bgLoc" class="ok">始终允许✓</span>
-            <span v-else class="error">始终允许✗</span>
-            <span v-if="d.diag?.battExempt" class="ok">电池豁免✓</span>
-            <span v-else class="error">电池豁免✗</span>
+            <template v-if="hasDiag(d)">
+              <span v-if="d.diag?.bgLoc" class="ok">始终允许✓</span>
+              <span v-else class="error">始终允许✗</span>
+              <span v-if="d.diag?.battExempt" class="ok">电池豁免✓</span>
+              <span v-else class="error">电池豁免✗</span>
+            </template>
+            <span v-else class="warn">无诊断信息</span>
           </td>
           <td>
             <span v-for="p in d.diag?.plugins" :key="p.name" :class="{ error: p.fail > 0 || p.disabled }">
@@ -54,8 +61,13 @@
           <td>{{ (d.diag?.pendingPoints || 0) + (d.diag?.pendingRecords || 0) }}</td>
           <td>
             <span v-if="isOffline(d)" class="error">离线</span>
-            <span v-if="!d.diag?.bgLoc" class="error">无后台定位</span>
-            <span v-if="hasPluginErrors(d)" class="error">插件失败</span>
+            <template v-else-if="!hasDiag(d)">
+              <span class="warn">无诊断信息(客户端未上报 diag)</span>
+            </template>
+            <template v-else>
+              <span v-if="!d.diag?.bgLoc" class="error">无后台定位</span>
+              <span v-if="hasPluginErrors(d)" class="error">插件失败</span>
+            </template>
           </td>
         </tr>
       </tbody>
@@ -64,14 +76,16 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import api from '../api'
 
 const devices = ref([])
 
 const onlineCount = computed(() => devices.value.filter(d => !isOffline(d)).length)
 const offlineCount = computed(() => devices.value.filter(d => isOffline(d)).length)
-const errorCount = computed(() => devices.value.filter(d => hasErrors(d)).length)
+// 异常只统计"在线且 diag 坐实了问题"的设备;无诊断信息单列,不与设备故障混在一起
+const errorCount = computed(() => devices.value.filter(d => !isOffline(d) && hasDiag(d) && hasErrors(d)).length)
+const noDiagCount = computed(() => devices.value.filter(d => !isOffline(d) && !hasDiag(d)).length)
 
 onMounted(async () => {
   await loadDevices()
@@ -91,8 +105,12 @@ function isOffline(device) {
   return Date.now() - device.last_seen > 2 * 3600000
 }
 
+function hasDiag(device) {
+  return device.diag && Object.keys(device.diag).length > 0
+}
+
 function hasErrors(device) {
-  return isOffline(device) || !device.diag?.bgLoc || hasPluginErrors(device)
+  return !device.diag?.bgLoc || hasPluginErrors(device)
 }
 
 function hasPluginErrors(device) {
@@ -102,18 +120,20 @@ function hasPluginErrors(device) {
 function getDeviceClass(device) {
   return {
     offline: isOffline(device),
-    error: hasErrors(device) && !isOffline(device)
+    error: !isOffline(device) && hasDiag(device) && hasErrors(device)
   }
 }
 
 function getStatusClass(device) {
   if (isOffline(device)) return 'error'
+  if (!hasDiag(device)) return 'warning'
   if (hasErrors(device)) return 'warning'
   return 'ok'
 }
 
 function getStatusText(device) {
   if (isOffline(device)) return '离线'
+  if (!hasDiag(device)) return '无诊断'
   if (hasErrors(device)) return '异常'
   return '正常'
 }
@@ -123,11 +143,15 @@ function formatTime(ms) {
   return new Date(ms).toLocaleString('zh-CN', { hour12: false })
 }
 
+let refreshTimer = null
 function startAutoRefresh() {
-  setInterval(() => {
-    loadDevices()
-  }, 30000)
+  refreshTimer = setInterval(loadDevices, 30000)
 }
+
+onUnmounted(() => {
+  // 组件随 tab 切换销毁重建,不清理会每切一次多一个轮询定时器
+  if (refreshTimer) clearInterval(refreshTimer)
+})
 </script>
 
 <style scoped>
@@ -208,5 +232,8 @@ tr.error {
 
 .error {
   color: #d32f2f;
+}
+.stat.warn .value {
+  color: #9e9e9e;
 }
 </style>
