@@ -90,15 +90,19 @@ async function initMap() {
 
 async function switchMapType() {
   localStorage.setItem('map_type', mapType.value)
-  // 销毁旧地图
-  if (mapType.value === 'google') {
-    if (map) {
-      map = null
+  // 按"现有实例"的类型销毁(不能用目标类型判断:对 Google 实例调 map.remove() 会抛异常打断切换)
+  if (map) {
+    try {
+      if (typeof map.remove === 'function') {
+        map.remove()
+      } else {
+        markers.forEach(m => m.setMap(null))
+        trajectoryLine?.setMap(null)
+      }
+    } catch (e) {
+      console.warn('destroy old map failed:', e)
     }
-  } else {
-    if (map) {
-      map.remove()
-    }
+    map = null
   }
   markers = []
   trajectoryLine = null
