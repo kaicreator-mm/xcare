@@ -33,7 +33,7 @@
             <td>{{ formatTime(p.lastRunAt) }}</td>
             <td>{{ p.fail }}</td>
             <td>
-              <input v-model.number="p.intervalMinutes" type="number" min="1" max="1440" @change="updateConfig(p)" />
+              <input v-model.number="p.intervalMinutes" type="number" min="1" max="1440" placeholder="全局" @change="updateConfig(p)" />
             </td>
             <td>
               <button @click="togglePlugin(p)">{{ p.disabled ? '启用' : '禁用' }}</button>
@@ -78,9 +78,10 @@ async function loadPlugins() {
 
   try {
     const resp = await api.get(`/devices/${selectedDevice.value}/plugins`)
+    // 服务器只回"有生效值"的插件;空 = 跟随全局记录间隔(placeholder 提示)
     plugins.value = (resp.data.plugins || []).map(p => ({
       ...p,
-      intervalMinutes: p.intervalMinutes || 15
+      intervalMinutes: p.intervalMinutes ?? null
     }))
   } catch (e) {
     console.error('load plugins failed:', e)
@@ -89,9 +90,10 @@ async function loadPlugins() {
 
 async function updateConfig(plugin) {
   try {
+    const iv = Math.trunc(Number(plugin.intervalMinutes))
     await api.post(`/devices/${selectedDevice.value}/plugins/${plugin.name}/config`, {
       enabled: !plugin.disabled,
-      intervalMinutes: plugin.intervalMinutes
+      intervalMinutes: iv > 0 ? iv : 0
     })
     console.log('config updated:', plugin.name)
   } catch (e) {
@@ -101,9 +103,10 @@ async function updateConfig(plugin) {
 
 async function togglePlugin(plugin) {
   try {
+    const iv = Math.trunc(Number(plugin.intervalMinutes))
     await api.post(`/devices/${selectedDevice.value}/plugins/${plugin.name}/config`, {
       enabled: plugin.disabled,
-      intervalMinutes: plugin.intervalMinutes
+      intervalMinutes: iv > 0 ? iv : 0
     })
     plugin.disabled = !plugin.disabled
   } catch (e) {

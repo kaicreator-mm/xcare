@@ -55,16 +55,17 @@ type ReportRequest struct {
 	Records        []Record        `json:"records"`
 }
 
-// ReportResponse 上报响应
+// ReportResponse 上报响应。Config 是面向客户端的扁平配置(见 ConfigManager.ClientConfig),
+// 不得携带 tokens/admin 等凭据。
 type ReportResponse struct {
-	OK              bool            `json:"ok"`
-	Accepted        int             `json:"accepted"`
-	Rejected        int             `json:"rejected"`
-	ServerTime      int64           `json:"serverTime"`
-	Config          *Config         `json:"config"`
-	App             *AppRelease     `json:"app"`
-	RecordsAccepted bool            `json:"recordsAccepted"`
-	Plugins         []PluginOffer   `json:"plugins"`
+	OK              bool                   `json:"ok"`
+	Accepted        int                    `json:"accepted"`
+	Rejected        int                    `json:"rejected"`
+	ServerTime      int64                  `json:"serverTime"`
+	Config          map[string]interface{} `json:"config"`
+	App             *AppRelease            `json:"app"`
+	RecordsAccepted bool                   `json:"recordsAccepted"`
+	Plugins         []PluginOffer          `json:"plugins"`
 }
 
 // AppRelease 应用发布信息
@@ -202,19 +203,14 @@ func (s *Server) handleReport(c *gin.Context) {
 
 	s.store.PruneIfDue(cfg.ServerRetentionDays, now)
 
-	// 获取生效配置
-	effectiveCfg, err := s.cm.EffectiveConfig(req.DeviceID)
-	if err != nil {
-		effectiveCfg = cfg
-	}
-
-	// 自适应采集参数优化
+	// 面向客户端的扁平配置(无凭据),自适应参数与固定点由服务器学习后一并下发
 	adaptiveCfg := s.am.OptimizeAdaptiveParams(req.DeviceID)
-	effectiveCfg.Adaptive = adaptiveCfg
-
-	// 动态生成固定点
 	fixedLocations := s.am.LearnFixedLocations(req.DeviceID, 7)
-	_ = fixedLocations // 可以在 config 里添加 fixedLocations 字段
+	clientCfg, err := s.cm.ClientConfig(req.DeviceID, fixedLocations)
+	if err != nil {
+		clientCfg = map[string]interface{}{"version": cfg.Version}
+	}
+	clientCfg["adaptive"] = adaptiveCfg
 
 	// 获取插件清单（灰度发布）
 	plugins := s.pm.ListOffers(req.DeviceID)
@@ -229,7 +225,7 @@ func (s *Server) handleReport(c *gin.Context) {
 		Accepted:        len(points),
 		Rejected:        rejected,
 		ServerTime:      now,
-		Config:          effectiveCfg,
+		Config:          clientCfg,
 		App:             app,
 		RecordsAccepted: true,
 		Plugins:         plugins,
@@ -373,11 +369,12 @@ func (s *Server) handleConfig(c *gin.Context) {
 	}
 
 	deviceID := c.Query("deviceId")
-	effectiveCfg, err := s.cm.EffectiveConfig(deviceID)
+	clientCfg, err := s.cm.ClientConfig(deviceID, nil)
 	if err != nil {
-		effectiveCfg = cfg
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "internal", "message": err.Error()}})
+		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "config": effectiveCfg})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "config": clientCfg})
 }
 
 // handleUpdateConfig 更新设备配置

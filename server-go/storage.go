@@ -163,13 +163,18 @@ func (s *Store) Ingest(deviceID, name, appVersion string, configVersion int64, p
 		}
 	}
 
+	// 空 name/app_version/diag 不覆盖既有值:缺字段的半截上报(异常客户端/重放)
+	// 不应抹掉设备诊断,否则插件状态、权限展示全部丢失直到下次正常上报
 	_, err = tx.Exec(
 		`INSERT INTO devices(device_id,name,app_version,config_version,first_seen,last_seen,point_count,android_sdk,diag)
 		VALUES(?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(device_id) DO UPDATE SET name=excluded.name, app_version=excluded.app_version,
+		ON CONFLICT(device_id) DO UPDATE SET
+		name=COALESCE(NULLIF(excluded.name,''), devices.name),
+		app_version=COALESCE(NULLIF(excluded.app_version,''), devices.app_version),
 		config_version=excluded.config_version, last_seen=excluded.last_seen,
 		point_count=devices.point_count+excluded.point_count,
-		android_sdk=excluded.android_sdk, diag=excluded.diag`,
+		android_sdk=COALESCE(excluded.android_sdk, devices.android_sdk),
+		diag=CASE WHEN excluded.diag='' OR excluded.diag IS NULL THEN devices.diag ELSE excluded.diag END`,
 		deviceID, name, appVersion, configVersion, now, now, fresh, androidSDK, string(diag),
 	)
 	if err != nil {

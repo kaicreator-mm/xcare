@@ -73,6 +73,7 @@ async function initMap() {
       streetViewControl: false,
       fullscreenControl: true
     })
+    window.__xcareMap = map // 调试钩子:轨迹/标记经 canvas 渲染,DOM 不可见时用它断言
   } else {
     if (mapType.value === 'google') {
       // 选了 Google 但没配密钥:回退 Leaflet,避免后续按 google API 操作 leaflet 实例
@@ -81,6 +82,7 @@ async function initMap() {
       localStorage.setItem('map_type', 'leaflet')
     }
     map = L.map(mapEl.value).setView([31.2304, 121.4737], 12)
+    window.__xcareMap = map // 调试钩子:浏览器控制台可直接检查地图实例
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       maxZoom: 19

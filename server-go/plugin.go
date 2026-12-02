@@ -122,13 +122,14 @@ func fileSHA256(path string) (string, error) {
 
 // PluginInfo 插件信息（用于配置管理）
 type PluginInfo struct {
-	Name       string          `json:"name"`
-	Version    int             `json:"version"`
-	Loaded     bool            `json:"loaded"`
-	Fail       int             `json:"fail"`
-	Disabled   bool            `json:"disabled"`
-	LastRunAt  int64           `json:"lastRunAt"`
-	LastError  string          `json:"error"`
+	Name            string `json:"name"`
+	Version         int    `json:"version"`
+	Loaded          bool   `json:"loaded"`
+	Fail            int    `json:"fail"`
+	Disabled        bool   `json:"disabled"`
+	LastRunAt       int64  `json:"lastRunAt"`
+	LastError       string `json:"error"`
+	IntervalMinutes int    `json:"intervalMinutes,omitempty"`
 }
 
 // GetDevicePlugins 获取设备的插件列表和状态
@@ -150,28 +151,48 @@ func (pm *PluginManager) GetDevicePlugins(deviceID string) ([]PluginInfo, error)
 			if err := json.Unmarshal(d.Diag, &diag); err != nil {
 				return nil, err
 			}
+			// 叠加服务器侧生效配置,页面展示的是"将下发"的真实值
+			eff, err := pm.cm.EffectivePlugins(deviceID)
+			if err == nil {
+				for i := range diag.Plugins {
+					if s, ok := eff[diag.Plugins[i].Name]; ok {
+						if s.IntervalMinutes > 0 {
+							diag.Plugins[i].IntervalMinutes = s.IntervalMinutes
+						}
+						if s.Enabled != nil && !*s.Enabled {
+							diag.Plugins[i].Disabled = true
+						}
+					}
+				}
+			}
 			return diag.Plugins, nil
 		}
 	}
 	return []PluginInfo{}, nil
 }
 
-// UpdatePluginConfig 更新设备的插件配置
+// UpdatePluginConfig 更新某设备单个插件的启停/周期。
+// 写 DevicePlugins(逐插件),不再误写全局记录间隔。
 func (pm *PluginManager) UpdatePluginConfig(deviceID, pluginName string, enabled bool, intervalMinutes int) error {
 	cfg, err := pm.cm.Get()
 	if err != nil {
 		return err
 	}
-
-	// 更新设备配置
-	if cfg.DeviceSettings == nil {
-		cfg.DeviceSettings = make(map[string]Settings)
+	if cfg.DevicePlugins == nil {
+		cfg.DevicePlugins = make(map[string]map[string]PluginSetting)
 	}
-	settings := cfg.DeviceSettings[deviceID]
+	dev := cfg.DevicePlugins[deviceID]
+	if dev == nil {
+		dev = make(map[string]PluginSetting)
+	}
+	setting := dev[pluginName]
+	en := enabled
+	setting.Enabled = &en
 	if intervalMinutes > 0 {
-		settings.RecordIntervalMinutes = intervalMinutes
+		setting.IntervalMinutes = intervalMinutes
 	}
-	cfg.DeviceSettings[deviceID] = settings
+	dev[pluginName] = setting
+	cfg.DevicePlugins[deviceID] = dev
 
 	// 保存配置
 	return pm.cm.Save(cfg)

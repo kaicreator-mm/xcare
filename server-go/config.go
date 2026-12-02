@@ -14,10 +14,18 @@ type Config struct {
 	Admin              AdminConfig                `json:"admin"`
 	Settings           Settings                   `json:"settings"`
 	DeviceSettings     map[string]Settings        `json:"deviceSettings"`
+	Plugins            map[string]PluginSetting   `json:"plugins"`
+	DevicePlugins      map[string]map[string]PluginSetting `json:"devicePlugins"`
 	ServerRetentionDays int                       `json:"serverRetentionDays"`
 	PluginRollout      map[string]PluginRollout   `json:"pluginRollout"`
 	Adaptive           AdaptiveConfig             `json:"adaptive"`
 	Intervals          IntervalsConfig            `json:"intervals"`
+}
+
+// PluginSetting 单个采集插件的启停与周期(客户端 AppConfig.PluginSetting 对应)
+type PluginSetting struct {
+	Enabled         *bool `json:"enabled"`
+	IntervalMinutes int   `json:"intervalMinutes,omitempty"`
 }
 
 // AdminConfig 管理员账号配置
@@ -211,7 +219,73 @@ func (cm *ConfigManager) EffectiveConfig(deviceID string) (*Config, error) {
 	return cfg, nil
 }
 
-// Save 保存配置（写回 config.json）
+// defaultPluginIntervals 与客户端 AppConfig.DEFAULT_PLUGIN_INTERVAL_MIN 同表;
+// 表内插件按此默认,未显式配置时服务器也把生效值算出来下发/展示。
+var defaultPluginIntervals = map[string]int{
+	"cellwifi": 5,
+	"sensor":   5,
+	"apps":     1440,
+}
+
+// EffectivePlugins 某设备生效的逐插件配置(默认值 ← 全局 ← 设备覆盖)
+func (cm *ConfigManager) EffectivePlugins(deviceID string) (map[string]PluginSetting, error) {
+	cfg, err := cm.Get()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]PluginSetting, len(cfg.Plugins)+5)
+	// 默认周期(表内插件;其余插件不预置,落客户端全局 recordInterval)
+	for name, iv := range defaultPluginIntervals {
+		en := true
+		out[name] = PluginSetting{Enabled: &en, IntervalMinutes: iv}
+	}
+	apply := func(m map[string]PluginSetting) {
+		for k, v := range m {
+			base := out[k]
+			if v.Enabled != nil {
+				base.Enabled = v.Enabled
+			}
+			if v.IntervalMinutes > 0 {
+				base.IntervalMinutes = v.IntervalMinutes
+			}
+			out[k] = base
+		}
+	}
+	apply(cfg.Plugins)
+	apply(cfg.DevicePlugins[deviceID])
+	return out, nil
+}
+
+// ClientConfig 生成上报响应里的 config 对象:扁平键名(与 Python 版及客户端
+// AppConfig.fromJson 契约一致),且**绝不包含 tokens/admin 等凭据**。
+func (cm *ConfigManager) ClientConfig(deviceID string, fixedLocations []FixedLocation) (map[string]interface{}, error) {
+	cfg, err := cm.EffectiveConfig(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	plugins, err := cm.EffectivePlugins(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]interface{}{
+		"version":               cfg.Version,
+		"recordIntervalMinutes": cfg.Settings.RecordIntervalMinutes,
+		"uploadIntervalMinutes": cfg.Settings.UploadIntervalMinutes,
+		"fixTimeoutSeconds":     cfg.Settings.FixTimeoutSeconds,
+		"retentionDays":         cfg.Settings.RetentionDays,
+		"plugins":               plugins,
+		"adaptive":              cfg.Adaptive,
+		"intervals":             cfg.Intervals,
+	}
+	if len(fixedLocations) > 0 {
+		out["fixedLocations"] = fixedLocations
+	}
+	return out, nil
+}
+
+// Save 保存配置（写回 config.json）。
+// 注意:不能在这里调 cm.Get()(写锁内再取读锁会死锁);凭据一律取自当前缓存/磁盘旧文件,
+// 防止 PUT 半截配置把 tokens/admin 冲掉后落回代码默认值。
 func (cm *ConfigManager) Save(cfg *Config) error {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
@@ -220,19 +294,39 @@ func (cm *ConfigManager) Save(cfg *Config) error {
 	if err != nil {
 		return err
 	}
-
-	// 保留 tokens（不序列化到文件）
 	var fileCfg map[string]interface{}
 	if err := json.Unmarshal(raw, &fileCfg); err != nil {
 		return err
 	}
-	// 重新添加 tokens（从现有配置读取）
-	existing, err := cm.Get()
-	if err == nil {
-		fileCfg["tokens"] = map[string]interface{}{
-			"admin":  existing.Tokens.Admin,
-			"ingest": existing.Tokens.Ingest,
+
+	keep := map[string]interface{}{"tokens": nil, "admin": nil}
+	if cm.data != nil {
+		keep["tokens"] = map[string]interface{}{
+			"admin":  cm.data.Tokens.Admin,
+			"ingest": cm.data.Tokens.Ingest,
 		}
+		keep["admin"] = map[string]interface{}{
+			"username": cm.data.Admin.Username,
+			"password": cm.data.Admin.Password,
+		}
+	} else if old, err := os.ReadFile(cm.path); err == nil {
+		var diskCfg map[string]interface{}
+		if json.Unmarshal(old, &diskCfg) == nil {
+			if v, ok := diskCfg["tokens"]; ok {
+				keep["tokens"] = v
+			}
+			if v, ok := diskCfg["admin"]; ok {
+				keep["admin"] = v
+			}
+		}
+	}
+	// 凭据只认现存配置(文件或缓存):API 传入的 tokens/admin 一律视为不可信,
+	// 防止 POST /config 半截请求体把凭据清空后落回代码默认值
+	if keep["tokens"] != nil {
+		fileCfg["tokens"] = keep["tokens"]
+	}
+	if keep["admin"] != nil {
+		fileCfg["admin"] = keep["admin"]
 	}
 
 	raw, err = json.MarshalIndent(fileCfg, "", "  ")
@@ -249,6 +343,7 @@ func (cm *ConfigManager) Save(cfg *Config) error {
 		return err
 	}
 
-	cm.stamp = 0 // 强制下次重新加载
+	cm.data = nil // 凭据兜底已失效,下次 Get 从盘重读
+	cm.stamp = 0
 	return nil
 }
