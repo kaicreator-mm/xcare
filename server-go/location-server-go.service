@@ -1,0 +1,12 @@
+[Unit]
+Description=xcare location server (Go)
+After=network.target
+
+[Service]
+WorkingDirectory=/root
+ExecStart=/root/location-server-go/location-server --root /root/location-server --host 127.0.0.1 --port 8790
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

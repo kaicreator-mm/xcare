@@ -65,11 +65,7 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import axios from 'axios'
-
-const props = defineProps({
-  token: String
-})
+import api from '../api'
 
 const devices = ref([])
 
@@ -84,9 +80,7 @@ onMounted(async () => {
 
 async function loadDevices() {
   try {
-    const resp = await axios.get('/location/v1/devices', {
-      headers: { Authorization: `Bearer ${props.token}` }
-    })
+    const resp = await api.get('/devices')
     devices.value = resp.data.devices || []
   } catch (e) {
     console.error('load devices failed:', e)

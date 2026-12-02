@@ -1,11 +1,8 @@
 <template>
   <div class="app">
     <header class="header">
-      <h1>位置记录管理</h1>
-      <div class="token-input">
-        <input v-model="adminToken" type="password" placeholder="管理令牌" @change="saveToken" />
-        <button @click="saveToken">保存</button>
-      </div>
+      <h1>xcare 位置记录管理</h1>
+      <a class="logout" href="/location/v1/logout">退出登录</a>
     </header>
 
     <nav class="nav">
@@ -16,10 +13,10 @@
     </nav>
 
     <main class="main">
-      <DeviceMap v-if="currentTab === 'map'" :token="adminToken" />
-      <DeviceList v-else-if="currentTab === 'devices'" :token="adminToken" />
-      <PluginConfig v-else-if="currentTab === 'plugins'" :token="adminToken" />
-      <DeviceHealth v-else-if="currentTab === 'health'" :token="adminToken" />
+      <DeviceMap v-if="currentTab === 'map'" />
+      <DeviceList v-else-if="currentTab === 'devices'" />
+      <PluginConfig v-else-if="currentTab === 'plugins'" />
+      <DeviceHealth v-else-if="currentTab === 'health'" />
     </main>
   </div>
 </template>
@@ -32,11 +29,6 @@ import PluginConfig from './components/PluginConfig.vue'
 import DeviceHealth from './components/DeviceHealth.vue'
 
 const currentTab = ref('map')
-const adminToken = ref(localStorage.getItem('location_admin_token') || '')
-
-function saveToken() {
-  localStorage.setItem('location_admin_token', adminToken.value)
-}
 </script>
 
 <style scoped>
@@ -60,25 +52,13 @@ function saveToken() {
   font-size: 20px;
 }
 
-.token-input {
-  display: flex;
-  gap: 8px;
-}
-
-.token-input input {
-  padding: 6px 12px;
-  border: none;
-  border-radius: 4px;
-  width: 200px;
-}
-
-.token-input button {
+.logout {
   padding: 6px 16px;
   background: white;
   color: #1976d2;
-  border: none;
   border-radius: 4px;
-  cursor: pointer;
+  text-decoration: none;
+  font-size: 14px;
 }
 
 .nav {

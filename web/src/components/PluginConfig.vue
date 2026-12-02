@@ -51,11 +51,7 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
-import axios from 'axios'
-
-const props = defineProps({
-  token: String
-})
+import api from '../api'
 
 const devices = ref([])
 const selectedDevice = ref('')
@@ -67,9 +63,7 @@ onMounted(async () => {
 
 async function loadDevices() {
   try {
-    const resp = await axios.get('/location/v1/devices', {
-      headers: { Authorization: `Bearer ${props.token}` }
-    })
+    const resp = await api.get('/devices')
     devices.value = resp.data.devices || []
   } catch (e) {
     console.error('load devices failed:', e)
@@ -83,9 +77,7 @@ async function loadPlugins() {
   }
 
   try {
-    const resp = await axios.get(`/location/v1/devices/${selectedDevice.value}/plugins`, {
-      headers: { Authorization: `Bearer ${props.token}` }
-    })
+    const resp = await api.get(`/devices/${selectedDevice.value}/plugins`)
     plugins.value = (resp.data.plugins || []).map(p => ({
       ...p,
       intervalMinutes: p.intervalMinutes || 15
@@ -97,11 +89,9 @@ async function loadPlugins() {
 
 async function updateConfig(plugin) {
   try {
-    await axios.post(`/location/v1/devices/${selectedDevice.value}/plugins/${plugin.name}/config`, {
+    await api.post(`/devices/${selectedDevice.value}/plugins/${plugin.name}/config`, {
       enabled: !plugin.disabled,
       intervalMinutes: plugin.intervalMinutes
-    }, {
-      headers: { Authorization: `Bearer ${props.token}` }
     })
     console.log('config updated:', plugin.name)
   } catch (e) {
@@ -111,11 +101,9 @@ async function updateConfig(plugin) {
 
 async function togglePlugin(plugin) {
   try {
-    await axios.post(`/location/v1/devices/${selectedDevice.value}/plugins/${plugin.name}/config`, {
+    await api.post(`/devices/${selectedDevice.value}/plugins/${plugin.name}/config`, {
       enabled: plugin.disabled,
       intervalMinutes: plugin.intervalMinutes
-    }, {
-      headers: { Authorization: `Bearer ${props.token}` }
     })
     plugin.disabled = !plugin.disabled
   } catch (e) {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -527,7 +529,7 @@ func (s *Server) handleLogin(c *gin.Context) {
 		// 设置 session cookie（有效期 7 天）
 		sessionID := generateSessionID()
 		sessions.Store(sessionID, time.Now().Add(7*24*time.Hour))
-		c.SetCookie("location_session", sessionID, 7*24*3600, s.prefix+"/", "", false, false)
+		c.SetCookie("location_session", sessionID, 7*24*3600, s.prefix+"/", "", s.isHTTPS(c), true)
 		c.Redirect(http.StatusFound, s.prefix+"/")
 		return
 	}
@@ -541,13 +543,23 @@ func (s *Server) handleLogout(c *gin.Context) {
 	if err == nil {
 		sessions.Delete(sessionID)
 	}
-	c.SetCookie("location_session", "", -1, s.prefix+"/", "", false, false)
+	c.SetCookie("location_session", "", -1, s.prefix+"/", "", s.isHTTPS(c), true)
 	c.Redirect(http.StatusFound, s.prefix+"/login")
 }
 
-// generateSessionID 生成 session ID
+// isHTTPS 请求是否走 TLS(直连 TLS 或反代透传 X-Forwarded-Proto)
+func (s *Server) isHTTPS(c *gin.Context) bool {
+	return c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https"
+}
+
+// generateSessionID 生成不可预测的 session ID(128 位随机)
 func generateSessionID() string {
-	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), os.Getpid())
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand 几乎不会失败;兜底仍带时间戳
+		return fmt.Sprintf("%d-%d", time.Now().UnixNano(), os.Getpid())
+	}
+	return hex.EncodeToString(b)
 }
 
 // sessionValid 检查 session 是否有效
@@ -567,8 +579,11 @@ func (s *Server) sessionValid(c *gin.Context) bool {
 	return true
 }
 
-// tokenIn 检查 Bearer 令牌
+// tokenIn 检查 Bearer 令牌；管理员登录 session 与 admin 令牌等价
 func (s *Server) tokenIn(c *gin.Context, tokens []string) bool {
+	if s.sessionValid(c) {
+		return true
+	}
 	header := c.GetHeader("Authorization")
 	if !strings.HasPrefix(strings.ToLower(header), "bearer ") {
 		return false

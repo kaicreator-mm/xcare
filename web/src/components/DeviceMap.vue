@@ -31,11 +31,7 @@ import { ref, onMounted, onUnmounted, watch } from 'vue'
 import { setOptions, importLibrary } from '@googlemaps/js-api-loader'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import axios from 'axios'
-
-const props = defineProps({
-  token: String
-})
+import api from '../api'
 
 const mapEl = ref(null)
 const devices = ref([])
@@ -113,9 +109,7 @@ async function switchMapType() {
 
 async function loadDevices() {
   try {
-    const resp = await axios.get('/location/v1/devices', {
-      headers: { Authorization: `Bearer ${props.token}` }
-    })
+    const resp = await api.get('/devices')
     devices.value = resp.data.devices || []
     updateMarkers()
   } catch (e) {
@@ -223,9 +217,8 @@ async function loadTrajectory() {
 
   try {
     const since = Date.now() - parseInt(trajectoryHours.value) * 3600000
-    const resp = await axios.get(`/location/v1/devices/${selectedDevice.value}/points`, {
-      params: { since, limit: 1000 },
-      headers: { Authorization: `Bearer ${props.token}` }
+    const resp = await api.get(`/devices/${selectedDevice.value}/points`, {
+      params: { since, limit: 1000 }
     })
 
     const points = resp.data.points || []
