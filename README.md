@@ -61,7 +61,7 @@
 
 **0.2.0 兼容线可用性**：可用。契约 `CONTRACT_VERSION=1` 不变；0.2.0 宿主 `settings()` 没有新键时，插件自动回落**自存 SharedPreferences**（跨进程持久，比 v4 的内存态+失效自闹钟更可靠）；节奏仍由 0.2.0 宿主 record 驱动。同一 `.spk` 两代宿主通用。是否下发给 HONOR/ZTE 由用户决定（当前 rollout 只含小米与模拟器，二者不在 target → 拿不到 offer）。
 
-⚠️ **灰度已知语义**：`ListOffers` 只对 `文件版本 == rollout.version` 的包做 target 过滤，其它版本的 `.spk` 会无条件出现在 offer 列表——**升级 rollout 后记得删掉 plugins/ 目录里的旧版本文件**（本次 v4→v6 已删 v4）。后续应改为仅下发 rollout 声明的版本。
+⚠️ **灰度语义（已修复）**：`ListOffers` 现在只下发 `pluginRollout` **声明版本**的文件——此前升级 rollout 版本后旧 spk 会脱离 target 过滤全员可见（实测复现过 offers 同时含 v4/v6），已修并补 `plugin_test.go` 门控用例；发布新版本后仍建议顺手清理 `plugins/` 目录旧文件。
 
 ### 前端构建与密钥
 
@@ -294,6 +294,15 @@ cp app-release.apk /root/location-server/app/latest.apk
 | 断网排队 | ✓ 离线 `flush: offline` + CONNECTED 约束 job 入队；恢复网络 WorkManager 委托服务补传 `points=1 records=10` |
 | 重启全链路 | ✓ `LOCKED_BOOT received; enabled=true` → `BOOT_COMPLETED: starting tracker` → `service created (id=a-…)` → 上报恢复 |
 | 单测 | Kotlin 41 例（新增 Adaptive 12 / L 日志 6 / AppConfigV2 4）+ Go 12 例（merge 幂等/ts 冲突/日志限流/协议分流响应形态）全绿 |
+
+### 0.3.0 真机与 v6 补充验证
+
+- **真机小米（Myanmar，+0630）**：USB 装 v4 → 每分钟上报（07:16:30/07:17:07/07:18:26…），服务器 diag `location v6` 自动升级成功；静止期间设备日志 `[location] coarse 0m acc=30 -> skip GPS`，入库点全部 `provider=network`——**GPS 零点火**，粗测省电路径真机实锤。
+- **电脑重启场景**：模拟器随 PC 重启复活后，`LOCKED_BOOT received; enabled=true → BOOT_COMPLETED: starting tracker → service created (id=a-7a83d6bf…)` 全链自启，设备 ID 不变。
+- **重启期间暴露并修复的两个真实缺口**：
+  1. 静止档 <15 分钟被 WorkManager 法定周期下限拖慢 → 混合调度（<15min 保留精确闹钟）；
+  2. 静止态"上传到期但无人点火"（idle 120min × upload 60min 最坏积压 2h）→ 地板补 uploadDue 检测（v5）。
+- **ListOffers 灰度逃逸**：rollout 升版本后旧 spk 全员可见 → 只发声明版本 + 门控单测（`plugin_test.go`）。
 
 ### 设备 ID 对照（重装应用会重新生成 ID）
 
