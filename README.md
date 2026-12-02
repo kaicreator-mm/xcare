@@ -303,6 +303,9 @@ cp app-release.apk /root/location-server/app/latest.apk
   1. 静止档 <15 分钟被 WorkManager 法定周期下限拖慢 → 混合调度（<15min 保留精确闹钟）；
   2. 静止态"上传到期但无人点火"（idle 120min × upload 60min 最坏积压 2h）→ 地板补 uploadDue 检测（v5）。
 - **ListOffers 灰度逃逸**：rollout 升版本后旧 spk 全员可见 → 只发声明版本 + 门控单测（`plugin_test.go`）。
+- **故障自愈实录**（日志功能的价值证明）：07:45–07:53 服务器部署重启窗口内，真机上报连续 `SocketTimeout`，设备日志完整记录了失败→`upload worker: delegated to service`（CONNECTED 约束重试）→恢复后一次补传 5 点 + 84 条日志、零丢失；期间采集从未中断（`coarse skip GPS` 每分钟连续）。
+- **第二台小米（2404ARN45A）**首装 0.3.0 即得稳定 `a-` ID、内置 v6，无 legacy 无迁移——新装机免归并的理想形态。
+- **HONOR MTN-NX1（Android 16）** 07:12 复活并持续 GPS 上报，`location` 仍为内置 v1——**未吃到灰度逃逸窗口的 v4**（0.2.0 兼容线隔离有效）。
 
 ### 设备 ID 对照（重装应用会重新生成 ID）
 
