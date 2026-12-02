@@ -459,13 +459,16 @@ function centerOn(lat, lon, forceZoom) {
 }
 
 function focusPoint(p) {
-  centerOn(p.lat, p.lon)
-  if (mapType.value !== 'google') {
-    L.circleMarker([p.lat, p.lon], { radius: 9, color: '#4f46e5', weight: 2, fillOpacity: 0 })
-      .addTo(map)
-      .bindPopup(pointPopup(p))
-      .openPopup()
+  if (mapType.value === 'google') {
+    centerOn(p.lat, p.lon)
+    return
   }
+  // 先落位再弹卡片:popup autoPan 会二次挪动地图,禁用后中心严格等于所选点
+  map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15), { animate: false })
+  lastZoom = currentZoom()
+  const hl = L.circleMarker([p.lat, p.lon], { radius: 9, color: '#4f46e5', weight: 2, fillOpacity: 0 }).addTo(map)
+  trajectoryOverlays.push(hl)
+  hl.bindPopup(pointPopup(p), { autoPan: false }).openPopup()
 }
 
 // ---------- 历史分页(until 游标,复用 points 接口的 DESC 语义) ----------
@@ -605,6 +608,7 @@ function stopAutoRefresh() {
 }
 .info-card dt { color: var(--text-muted); }
 .info-card dd { margin: 0; color: var(--text); }
+.info-card dd .text-muted { margin-left: var(--sp-1); }
 
 .history {
   flex: none;

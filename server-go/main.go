@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"os"
@@ -635,37 +636,58 @@ func (s *Server) handleIndex(c *gin.Context) {
 	c.File(path)
 }
 
-// handleLoginPage 显示登录页面
+// handleLoginPage 显示登录页面(与管理端同一套设计令牌;error 需转义防反射型 XSS)
 func (s *Server) handleLoginPage(c *gin.Context) {
-	html := `<!DOCTYPE html>
+	errMsg := html.EscapeString(c.Query("error"))
+	htmlPage := `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>位置记录管理 - 登录</title>
+    <title>xcare 位置记录 - 登录</title>
     <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif; background: #f5f5f5; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
-        .login-box { background: white; padding: 40px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); width: 320px; }
-        h1 { text-align: center; color: #1976d2; margin-bottom: 30px; }
-        input { width: 100%; padding: 12px; margin-bottom: 16px; border: 1px solid #ddd; border-radius: 4px; box-sizing: border-box; }
-        button { width: 100%; padding: 12px; background: #1976d2; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 16px; }
-        button:hover { background: #1565c0; }
-        .error { color: #d32f2f; text-align: center; margin-top: 16px; }
+        :root {
+            --bg: #f3f4f6; --surface: #fff; --border: #e5e7eb; --border-strong: #d1d5db;
+            --text: #111827; --muted: #6b7280; --accent: #4f46e5; --accent-hover: #4338ca;
+            --danger: #b91c1c; --danger-bg: #fef2f2; --danger-border: #fecaca;
+        }
+        * { box-sizing: border-box; }
+        body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+               background: var(--bg); color: var(--text); display: flex; justify-content: center; align-items: center;
+               height: 100vh; margin: 0; -webkit-font-smoothing: antialiased; }
+        .login-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+                      padding: 32px; width: 340px; }
+        .brand { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+        .brand-mark { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
+                      background: var(--accent); color: #fff; border-radius: 6px; font-weight: 600; font-size: 14px; }
+        h1 { font-size: 16px; font-weight: 600; margin: 0; }
+        .sub { color: var(--muted); font-size: 13px; margin: 0 0 24px 36px; }
+        label { display: block; font-size: 12px; color: var(--muted); margin: 0 0 4px; }
+        input { width: 100%; height: 36px; padding: 0 10px; margin-bottom: 14px; font-size: 14px; font-family: inherit;
+                border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); }
+        input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px #eef2ff; }
+        button { width: 100%; height: 38px; background: var(--accent); color: #fff; border: none; border-radius: 6px;
+                 cursor: pointer; font-size: 14px; font-weight: 500; font-family: inherit; }
+        button:hover { background: var(--accent-hover); }
+        .error { color: var(--danger); background: var(--danger-bg); border: 1px solid var(--danger-border);
+                 border-radius: 6px; font-size: 13px; padding: 8px 12px; margin-top: 14px; }
+        .error:empty { display: none; }
     </style>
 </head>
 <body>
-    <div class="login-box">
-        <h1>位置记录管理</h1>
-        <form method="post" action="/location/v1/login">
-            <input type="text" name="username" placeholder="用户名" required autofocus>
-            <input type="password" name="password" placeholder="密码" required>
-            <button type="submit">登录</button>
-        </form>
-        <div class="error">` + c.Query("error") + `</div>
-    </div>
+    <form class="login-card" method="post" action="` + s.prefix + `/login">
+        <div class="brand"><span class="brand-mark">X</span><h1>xcare 位置记录管理</h1></div>
+        <p class="sub">管理后台 · 请登录后继续</p>
+        <label for="u">用户名</label>
+        <input id="u" type="text" name="username" autocomplete="username" required autofocus>
+        <label for="p">密码</label>
+        <input id="p" type="password" name="password" autocomplete="current-password" required>
+        <button type="submit">登录</button>
+        <div class="error">` + errMsg + `</div>
+    </form>
 </body>
 </html>`
-	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(html))
+	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(htmlPage))
 }
 
 // handleLogin 验证登录

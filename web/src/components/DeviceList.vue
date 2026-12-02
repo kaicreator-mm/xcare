@@ -142,15 +142,20 @@ async function saveNickname(device) {
 </script>
 
 <style scoped>
+.device-list .card { overflow-x: auto; }
+.device-cell { min-width: 170px; }
 .device-cell .name {
   font-weight: 500;
   color: var(--text);
+  white-space: nowrap;
 }
 .device-cell .sub {
   font-size: var(--fs-caption);
   color: var(--text-muted);
   margin-top: 2px;
+  white-space: nowrap;
 }
+.data-table td:not(.device-cell):not(.nick-cell):not(.actions) { white-space: nowrap; }
 
 .nick-cell {
   min-width: 200px;

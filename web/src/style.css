@@ -70,6 +70,12 @@
 
 * { box-sizing: border-box; }
 
+/* 细滚动条:横向条不抢视觉 */
+::-webkit-scrollbar { width: 10px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--gray-300); border-radius: 4px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--gray-400); background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
 html, body {
   margin: 0;
   height: 100%;
