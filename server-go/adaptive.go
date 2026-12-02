@@ -95,6 +95,9 @@ func (am *AdaptiveManager) OptimizeAdaptiveParams(deviceID string) AdaptiveConfi
 		StationaryCountRequired:  3,
 		HighFreqTimeoutMinutes:   0,
 		AccuracyFilterMeters:     200,
+		// v6 粗测先行参数(location v6+ 插件读取;老插件忽略,无副作用)
+		CoarseGateMeters:   200,
+		CoarseMaxAccMeters: 400,
 	}
 
 	// 获取最近的定位点

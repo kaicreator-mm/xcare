@@ -276,6 +276,16 @@ class TrackerService : Service() {
                 put("recordIntervalSec", cfg.recordIntervalSec)
                 put("fixTimeoutSec", cfg.fixTimeoutSec)
                 cfg.plugins[pluginName]?.let { put("plugin", it.toJson()) }
+                // location v6 粗测先行:宿主持久化的最近定位 + 服务器 coarse 参数
+                if (pluginName == LOCATION && prefs.lastFixTs > 0) {
+                    put("lastFix", JSONObject()
+                        .put("lat", prefs.lastFixLat)
+                        .put("lon", prefs.lastFixLon)
+                        .put("acc", prefs.lastFixAcc)
+                        .put("ts", prefs.lastFixTs))
+                }
+                put("coarseGateMeters", cfg.adaptive.coarseGateMeters)
+                put("coarseMaxAccMeters", cfg.adaptive.coarseMaxAccMeters)
             }
         } catch (e: JSONException) {
             null

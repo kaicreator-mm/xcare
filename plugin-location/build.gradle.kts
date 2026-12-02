@@ -22,4 +22,7 @@ dependencies {
     // 标准库只在编译期可见,不打进包:运行时由宿主的类加载器提供
     compileOnly("org.jetbrains.kotlin:kotlin-stdlib:2.1.20")
     implementation(project(":contract"))
+    // 仅单元测试运行期需要标准库(不影响打进 .spk 的产物)
+    testImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.1.20")
+    testImplementation("junit:junit:4.13.2")
 }

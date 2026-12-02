@@ -24,6 +24,9 @@ data class AdaptiveCfg(
     val stationaryThresholdMeters: Double,
     val stationaryCountRequired: Int,
     val accuracyFilterMeters: Double,
+    /** location v6:两次粗测距离 ≤ gate 且精度 ≤ maxAcc 时跳过 GPS */
+    val coarseGateMeters: Double,
+    val coarseMaxAccMeters: Double,
 ) {
     companion object {
         val DEFAULT = AdaptiveCfg(
@@ -32,6 +35,8 @@ data class AdaptiveCfg(
             stationaryThresholdMeters = 200.0,
             stationaryCountRequired = 3,
             accuracyFilterMeters = 200.0,
+            coarseGateMeters = 200.0,
+            coarseMaxAccMeters = 400.0,
         )
     }
 }
@@ -81,7 +86,9 @@ data class AppConfig(
             .put("movingThresholdMeters", adaptive.movingThresholdMeters)
             .put("stationaryThresholdMeters", adaptive.stationaryThresholdMeters)
             .put("stationaryCountRequired", adaptive.stationaryCountRequired)
-            .put("accuracyFilterMeters", adaptive.accuracyFilterMeters))
+            .put("accuracyFilterMeters", adaptive.accuracyFilterMeters)
+            .put("coarseGateMeters", adaptive.coarseGateMeters)
+            .put("coarseMaxAccMeters", adaptive.coarseMaxAccMeters))
         .put("intervals", JSONObject()
             .put("moving", intervals.moving)
             .put("fixedLocationDay", intervals.fixedDay)
@@ -198,6 +205,8 @@ data class AppConfig(
                 stationaryCountRequired = (o.opt("stationaryCountRequired") as? Number)?.toInt()
                     ?.takeIf { it >= 1 }?.coerceAtMost(20) ?: 3,
                 accuracyFilterMeters = clampDouble(o.opt("accuracyFilterMeters"), 200.0, 10.0, 5000.0),
+                coarseGateMeters = clampDouble(o.opt("coarseGateMeters"), 200.0, 50.0, 2000.0),
+                coarseMaxAccMeters = clampDouble(o.opt("coarseMaxAccMeters"), 400.0, 50.0, 2000.0),
             )
         }
 

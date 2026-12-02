@@ -1,51 +1,131 @@
 <template>
   <div class="device-map">
-    <div class="controls">
-      <select v-model="selectedDevice" @change="loadTrajectory">
+    <div class="toolbar">
+      <select class="field" v-model="selectedDevice">
         <option value="">全部设备</option>
-        <option v-for="d in devices" :key="d.device_id" :value="d.device_id">{{ getDeviceName(d) }}</option>
+        <option v-for="d in devices" :key="d.device_id" :value="d.device_id">{{ displayName(d) }}</option>
       </select>
-      <select v-model="trajectoryHours" @change="loadTrajectory">
+      <select class="field" v-model="trajectoryHours">
         <option value="1">最近 1 小时</option>
         <option value="24">最近 1 天</option>
         <option value="168">最近 7 天</option>
       </select>
-      <select v-model="mapType" @change="switchMapType">
+      <select class="field" v-model="mapType" @change="switchMapType">
         <option value="leaflet">Leaflet (OpenStreetMap)</option>
         <option value="google">Google Maps</option>
       </select>
-      <button @click="refresh">刷新</button>
+      <button class="btn btn--sm" :disabled="!lastTrajectoryBounds" @click="fitTrajectory">适配轨迹</button>
+      <span class="spacer"></span>
+      <span class="text-muted hint" v-if="selectedDevice && totalPoints">
+        范围 {{ totalPoints }} 点 · 当前缩放绘制 {{ drawnPoints }} 点
+      </span>
+      <button class="btn btn--sm" @click="refresh">刷新</button>
     </div>
-    <div ref="mapEl" class="map"></div>
-    <div class="device-info" v-if="selectedDeviceInfo">
-      <h3>{{ getDeviceName(selectedDeviceInfo) }}</h3>
-      <p>最后上报：{{ formatTime(selectedDeviceInfo.last_seen) }}</p>
-      <p>坐标：{{ selectedDeviceInfo.lat?.toFixed(5) }}, {{ selectedDeviceInfo.lon?.toFixed(5) }}</p>
-      <p>精度：±{{ selectedDeviceInfo.acc }}m（{{ selectedDeviceInfo.provider }}）</p>
+
+    <div class="map-wrap">
+      <div ref="mapEl" class="map"></div>
+      <div class="info-card card" v-if="selectedInfo">
+        <div class="info-head">
+          <span class="info-name">{{ displayName(selectedInfo) }}</span>
+          <span class="badge" :class="isOffline(selectedInfo) ? 'badge--warning' : 'badge--ok'">
+            {{ isOffline(selectedInfo) ? '离线' : '在线' }}
+          </span>
+        </div>
+        <dl>
+          <dt>最后上报</dt><dd>{{ formatTime(selectedInfo.last_seen) }}</dd>
+          <dt>最后位置</dt><dd class="mono">{{ formatCoord(selectedInfo.lat) }}, {{ formatCoord(selectedInfo.lon) }}</dd>
+          <dt>精度</dt><dd>{{ selectedInfo.acc == null ? '—' : '±' + selectedInfo.acc.toFixed(0) + ' m' }}<span class="text-muted"> {{ selectedInfo.provider || '' }}</span></dd>
+        </dl>
+      </div>
+    </div>
+
+    <div class="history card" :class="{ collapsed: !historyOpen }">
+      <button class="history-head" @click="historyOpen = !historyOpen" :disabled="!selectedDevice">
+        <span class="history-title">上报历史</span>
+        <span class="text-muted count" v-if="selectedDevice">已加载 {{ historyRows.length }} / {{ totalPoints }}</span>
+        <span class="text-muted count" v-else>选择设备后查看</span>
+        <svg class="chev" :class="{ open: historyOpen }" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>
+      </button>
+      <div class="history-body" v-show="historyOpen && selectedDevice">
+        <table class="data-table" v-if="historyRows.length">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th class="num">纬度</th>
+              <th class="num">经度</th>
+              <th class="num">精度 m</th>
+              <th class="num">速度 m/s</th>
+              <th>来源</th>
+              <th>接收时间</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(p, i) in historyRows" :key="p.ts + '-' + i" class="hist-row" @click="focusPoint(p)">
+              <td class="mono">{{ formatTime(p.ts) }}</td>
+              <td class="num">{{ formatCoord(p.lat) }}</td>
+              <td class="num">{{ formatCoord(p.lon) }}</td>
+              <td class="num">{{ p.acc == null ? '—' : p.acc.toFixed(0) }}</td>
+              <td class="num">{{ p.spd == null ? '—' : p.spd.toFixed(1) }}</td>
+              <td>{{ p.provider || '—' }}</td>
+              <td class="mono text-muted">{{ formatTime(p.recv_ts) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-else-if="!loadingHistory" class="empty-state small">
+          <p>该时间范围内没有上报点</p>
+        </div>
+        <div class="history-foot" v-if="historyRows.length">
+          <button class="btn btn--sm" v-if="!historyDone" :disabled="loadingHistory" @click="loadHistoryPage(false)">
+            {{ loadingHistory ? '加载中…' : '加载更多' }}
+          </button>
+          <span v-else class="text-muted end-note">已到最旧一条</span>
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { setOptions, importLibrary } from '@googlemaps/js-api-loader'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import api from '../api'
+import { displayName, formatTime, formatCoord } from '../deviceDisplay'
+
+const props = defineProps({
+  initialDevice: { type: String, default: '' }
+})
 
 const mapEl = ref(null)
 const devices = ref([])
 const selectedDevice = ref('')
 const trajectoryHours = ref('24')
-const selectedDeviceInfo = ref(null)
 const mapType = ref(localStorage.getItem('map_type') || 'leaflet')
 // 密钥来自 web/.env(VITE_GOOGLE_MAPS_KEY),不入库;未配置时自动回退 Leaflet
 const googleMapsApiKey = ref(import.meta.env.VITE_GOOGLE_MAPS_KEY || '')
 
+const selectedInfo = computed(() => devices.value.find(d => d.device_id === selectedDevice.value) || null)
+
+// 轨迹与历史
+const totalPoints = ref(0)
+const drawnPoints = ref(0)
+const historyRows = ref([])
+const historyOpen = ref(true)
+const loadingHistory = ref(false)
+const historyDone = ref(false)
+const lastTrajectoryBounds = ref(null)
+const HISTORY_PAGE = 50
+
 let map = null
-let markers = []
-let trajectoryLine = null
+let deviceMarkers = []
+let trajectoryOverlays = []
+let trajectoryLatLngs = []
 let refreshTimer = null
+let reloadTimer = null
+let oldestTs = null
+let lastZoom = null
 
 setOptions({
   key: googleMapsApiKey.value,
@@ -56,10 +136,15 @@ onMounted(async () => {
   await initMap()
   await loadDevices()
   startAutoRefresh()
+  // 设备页"查看"跳转过来:直接选中该设备(地图居中其最后上报点)
+  if (props.initialDevice && devices.value.some(d => d.device_id === props.initialDevice)) {
+    selectedDevice.value = props.initialDevice
+  }
 })
 
 onUnmounted(() => {
   stopAutoRefresh()
+  clearTimeout(reloadTimer)
 })
 
 async function initMap() {
@@ -74,6 +159,7 @@ async function initMap() {
       fullscreenControl: true
     })
     window.__xcareMap = map // 调试钩子:轨迹/标记经 canvas 渲染,DOM 不可见时用它断言
+    map.addListener('zoom_changed', () => scheduleTrajectoryReload())
   } else {
     if (mapType.value === 'google') {
       // 选了 Google 但没配密钥:回退 Leaflet,避免后续按 google API 操作 leaflet 实例
@@ -87,6 +173,8 @@ async function initMap() {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       maxZoom: 19
     }).addTo(map)
+    map.on('zoomend', () => scheduleTrajectoryReload())
+    lastZoom = map.getZoom()
   }
 }
 
@@ -98,19 +186,24 @@ async function switchMapType() {
       if (typeof map.remove === 'function') {
         map.remove()
       } else {
-        markers.forEach(m => m.setMap(null))
-        trajectoryLine?.setMap(null)
+        clearOverlays()
       }
     } catch (e) {
       console.warn('destroy old map failed:', e)
     }
     map = null
   }
-  markers = []
-  trajectoryLine = null
+  deviceMarkers = []
+  trajectoryOverlays = []
+  lastTrajectoryBounds.value = null
+  await nextTick()
   await initMap()
   updateMarkers()
-  loadTrajectory()
+  if (selectedDevice.value) {
+    const d = selectedInfo.value
+    if (d && d.lat != null) centerOn(d.lat, d.lon, true)
+    loadTrajectory()
+  }
 }
 
 async function loadDevices() {
@@ -123,157 +216,315 @@ async function loadDevices() {
   }
 }
 
+// ---------- 缩放档位 → 抽稀目标(admin 设计要求:比例越大加载越多细节) ----------
+function sampleForZoom(z) {
+  let tier
+  if (z <= 9) tier = 300
+  else if (z <= 12) tier = 600
+  else if (z <= 14) tier = 1200
+  else tier = 3000
+  // Google Marker 是 DOM 实体,数量过大拖动画布 → 上限收敛
+  if (mapType.value === 'google') tier = Math.min(tier, 800)
+  return tier
+}
+
+function currentZoom() {
+  if (!map) return 12
+  if (mapType.value === 'google') return map.getZoom() ?? 12
+  return map.getZoom()
+}
+
+function scheduleTrajectoryReload() {
+  clearTimeout(reloadTimer)
+  reloadTimer = setTimeout(() => {
+    const z = currentZoom()
+    if (z === lastZoom) return
+    lastZoom = z
+    if (selectedDevice.value) loadTrajectory()
+  }, 300)
+}
+
+function sinceMs() {
+  return Date.now() - parseInt(trajectoryHours.value) * 3600000
+}
+
+// ---------- 设备标记 ----------
 function updateMarkers() {
   if (!map) return
-  // 清除旧标记
-  if (mapType.value === 'google') {
-    markers.forEach(m => m.setMap(null))
-  } else {
-    markers.forEach(m => map.removeLayer(m))
-  }
-  markers = []
+  clearDeviceMarkers()
 
   const bounds = []
   devices.value.forEach(device => {
     if (device.lat == null || device.lon == null) return
+    const isSel = device.device_id === selectedDevice.value
+    const color = isSel ? '#4f46e5' : isOffline(device) ? '#9ca3af' : getDeviceColor(device.device_id)
 
     let marker
     if (mapType.value === 'google') {
       marker = new google.maps.Marker({
         position: { lat: device.lat, lng: device.lon },
         map,
-        title: getDeviceName(device),
+        title: displayName(device),
         label: {
-          text: getDeviceName(device).substring(0, 1),
+          text: displayName(device).substring(0, 1),
           color: 'white',
           fontWeight: 'bold'
         },
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
-          scale: 12,
-          fillColor: getDeviceColor(device.device_id),
+          scale: isSel ? 14 : 11,
+          fillColor: color,
           fillOpacity: 1,
           strokeColor: 'white',
           strokeWeight: 2
         }
       })
-      marker.addListener('click', () => {
-        selectedDeviceInfo.value = device
-        selectedDevice.value = device.device_id
-        loadTrajectory()
-      })
+      marker.addListener('click', () => { selectedDevice.value = device.device_id })
     } else {
       marker = L.circleMarker([device.lat, device.lon], {
-        radius: 10,
-        fillColor: getDeviceColor(device.device_id),
+        radius: isSel ? 11 : 9,
+        fillColor: color,
         color: 'white',
         weight: 2,
         opacity: 1,
-        fillOpacity: 0.8
+        fillOpacity: 0.9
       }).addTo(map)
-      marker.bindTooltip(getDeviceName(device), {
-        permanent: false,
-        direction: 'top'
-      })
-      marker.on('click', () => {
-        selectedDeviceInfo.value = device
-        selectedDevice.value = device.device_id
-        loadTrajectory()
-      })
+      marker.bindTooltip(displayName(device), { permanent: false, direction: 'top' })
+      marker.on('click', () => { selectedDevice.value = device.device_id })
     }
 
-    markers.push(marker)
+    deviceMarkers.push(marker)
     bounds.push([device.lat, device.lon])
   })
 
-  if (bounds.length > 0) {
-    if (mapType.value === 'google') {
-      const googleBounds = new google.maps.LatLngBounds()
-      bounds.forEach(b => googleBounds.extend({ lat: b[0], lng: b[1] }))
-      map.fitBounds(googleBounds)
-    } else {
-      map.fitBounds(bounds, { padding: [50, 50] })
-    }
-  }
+  // 未选中设备时才自动缩放到全设备视野;选中状态下保持"最后上报点"为视口中心
+  if (!selectedDevice.value && bounds.length > 0) fitLatLngs(bounds, 50)
+}
+
+function clearDeviceMarkers() {
+  if (!map) return
+  if (mapType.value === 'google') deviceMarkers.forEach(m => m.setMap(null))
+  else deviceMarkers.forEach(m => map.removeLayer(m))
+  deviceMarkers = []
 }
 
 function getDeviceColor(deviceId) {
-  const colors = ['#1976d2', '#388e3c', '#d32f2f', '#f57c00', '#7b1fa2', '#0097a7']
+  const colors = ['#4f46e5', '#0d9488', '#b45309', '#be185d', '#7c3aed', '#0369a1']
   const hash = deviceId.split('').reduce((a, b) => a + b.charCodeAt(0), 0)
   return colors[hash % colors.length]
 }
 
-function getDeviceName(device) {
-  return device.name || device.device_id.substring(0, 12) + '…'
+function isOffline(device) {
+  return Date.now() - device.last_seen > 2 * 3600000
+}
+
+// ---------- 轨迹(逐点 + 抽稀) ----------
+function clearTrajectory() {
+  trajectoryOverlays.forEach(o => {
+    if (mapType.value === 'google') o.setMap(null)
+    else map.removeLayer(o)
+  })
+  trajectoryOverlays = []
+  trajectoryLatLngs = []
+  lastTrajectoryBounds.value = null
+  drawnPoints.value = 0
+}
+
+function clearOverlays() {
+  clearDeviceMarkers()
+  trajectoryOverlays.forEach(o => o.setMap && o.setMap(null))
+  trajectoryOverlays = []
 }
 
 async function loadTrajectory() {
-  if (!map) return
-  if (!selectedDevice.value) {
-    if (trajectoryLine) {
-      if (mapType.value === 'google') {
-        trajectoryLine.setMap(null)
-      } else {
-        map.removeLayer(trajectoryLine)
-      }
-      trajectoryLine = null
-    }
-    return
-  }
-
+  if (!map || !selectedDevice.value) return
+  const dev = selectedDevice.value
   try {
-    const since = Date.now() - parseInt(trajectoryHours.value) * 3600000
-    const resp = await api.get(`/devices/${selectedDevice.value}/points`, {
-      params: { since, limit: 1000 }
+    const sample = sampleForZoom(currentZoom())
+    const resp = await api.get(`/devices/${dev}/points`, {
+      params: { since: sinceMs(), limit: 5000, sample }
     })
-
-    const points = resp.data.points || []
-    if (points.length === 0) return
-
-    // 按时间排序（旧到新）
-    points.sort((a, b) => a.ts - b.ts)
-
-    const latlngs = points.map(p => [p.lat, p.lon])
-
-    if (trajectoryLine) {
-      if (mapType.value === 'google') {
-        trajectoryLine.setMap(null)
-      } else {
-        map.removeLayer(trajectoryLine)
-      }
-    }
-
-    if (mapType.value === 'google') {
-      trajectoryLine = new google.maps.Polyline({
-        path: latlngs.map(p => ({ lat: p[0], lng: p[1] })),
-        geodesic: true,
-        strokeColor: '#1976d2',
-        strokeOpacity: 0.8,
-        strokeWeight: 3,
-        map
-      })
-      // 缩放到轨迹范围
-      const bounds = new google.maps.LatLngBounds()
-      latlngs.forEach(p => bounds.extend({ lat: p[0], lng: p[1] }))
-      map.fitBounds(bounds)
-    } else {
-      trajectoryLine = L.polyline(latlngs, {
-        color: '#1976d2',
-        weight: 3,
-        opacity: 0.8
-      }).addTo(map)
-      // 缩放到轨迹范围
-      map.fitBounds(latlngs, { padding: [50, 50] })
-    }
+    if (dev !== selectedDevice.value) return // 响应回来前已切走
+    const points = (resp.data.points || []).slice().sort((a, b) => a.ts - b.ts)
+    totalPoints.value = resp.data.total ?? points.length
+    drawTrajectory(points)
   } catch (e) {
     console.error('load trajectory failed:', e)
   }
 }
 
+// 时间序渐变:旧点浅 → 新点深(accent 色阶),终点用强调色高亮
+function lerpColor(t) {
+  const c1 = [199, 210, 254] // accent-border
+  const c2 = [67, 56, 202]   // accent-hover
+  const c = c1.map((v, i) => Math.round(v + (c2[i] - v) * t))
+  return `#${c.map(v => v.toString(16).padStart(2, '0')).join('')}`
+}
+
+function drawTrajectory(points) {
+  clearTrajectory()
+  if (!map || points.length === 0) return
+
+  const latlngs = points.map(p => [p.lat, p.lon])
+  trajectoryLatLngs = latlngs
+  drawnPoints.value = points.length
+  const n = points.length
+
+  if (mapType.value === 'google') {
+    const line = new google.maps.Polyline({
+      path: latlngs.map(p => ({ lat: p[0], lng: p[1] })),
+      geodesic: true,
+      strokeColor: '#4f46e5',
+      strokeOpacity: 0.8,
+      strokeWeight: 3,
+      map
+    })
+    trajectoryOverlays.push(line)
+    points.forEach((p, i) => {
+      const mk = new google.maps.Marker({
+        position: { lat: p.lat, lng: p.lon },
+        map,
+        clickable: n <= 800,
+        icon: {
+          path: google.maps.SymbolPath.CIRCLE,
+          scale: 4,
+          fillColor: lerpColor(n > 1 ? i / (n - 1) : 1),
+          fillOpacity: 1,
+          strokeColor: '#ffffff',
+          strokeWeight: 1
+        }
+      })
+      if (n <= 800) mk.addListener('click', () => openInfo(p))
+      trajectoryOverlays.push(mk)
+    })
+    const b = new google.maps.LatLngBounds()
+    latlngs.forEach(p => b.extend({ lat: p[0], lng: p[1] }))
+    lastTrajectoryBounds.value = { google: b, leaflet: latlngs }
+  } else {
+    const line = L.polyline(latlngs, { color: '#4f46e5', weight: 3, opacity: 0.8 }).addTo(map)
+    trajectoryOverlays.push(line)
+    points.forEach((p, i) => {
+      const mk = L.circleMarker([p.lat, p.lon], {
+        radius: 4,
+        fillColor: lerpColor(n > 1 ? i / (n - 1) : 1),
+        fillOpacity: 1,
+        color: '#ffffff',
+        weight: 1,
+        opacity: 1
+      }).addTo(map)
+      mk.bindPopup(pointPopup(p))
+      trajectoryOverlays.push(mk)
+    })
+    lastTrajectoryBounds.value = { leaflet: latlngs }
+  }
+}
+
+function openInfo(p) {
+  const info = new google.maps.InfoWindow({
+    position: { lat: p.lat, lng: p.lon },
+    content: popupHtml(p)
+  })
+  info.open(map)
+  trajectoryOverlays.push(info)
+}
+
+function popupHtml(p) {
+  const acc = p.acc == null ? '—' : '±' + p.acc.toFixed(0) + ' m'
+  const spd = p.spd == null ? '—' : p.spd.toFixed(1) + ' m/s'
+  return `<div style="font:13px system-ui;padding:2px 4px"><b>${formatTime(p.ts)}</b><br>坐标 ${formatCoord(p.lat)}, ${formatCoord(p.lon)}<br>精度 ${acc} · 速度 ${spd} · ${p.provider || '—'}</div>`
+}
+
+function pointPopup(p) { return popupHtml(p) }
+
+function fitTrajectory() {
+  const b = lastTrajectoryBounds.value
+  if (!b) return
+  if (mapType.value === 'google') map.fitBounds(b.google)
+  else map.fitBounds(b.leaflet, { padding: [50, 50] })
+  lastZoom = currentZoom()
+}
+
+// ---------- 视图定位 ----------
+function centerOn(lat, lon, forceZoom) {
+  if (!map) return
+  const z = currentZoom()
+  const target = forceZoom ? Math.max(z, 14) : z
+  if (mapType.value === 'google') {
+    map.panTo({ lat, lng: lon })
+    map.setZoom(target)
+  } else {
+    map.setView([lat, lon], target)
+  }
+  lastZoom = target
+}
+
+function focusPoint(p) {
+  centerOn(p.lat, p.lon)
+  if (mapType.value !== 'google') {
+    L.circleMarker([p.lat, p.lon], { radius: 9, color: '#4f46e5', weight: 2, fillOpacity: 0 })
+      .addTo(map)
+      .bindPopup(pointPopup(p))
+      .openPopup()
+  }
+}
+
+// ---------- 历史分页(until 游标,复用 points 接口的 DESC 语义) ----------
+async function loadHistoryPage(reset) {
+  if (!selectedDevice.value || loadingHistory.value) return
+  const dev = selectedDevice.value
+  if (reset) {
+    historyRows.value = []
+    oldestTs = null
+    historyDone.value = false
+  }
+  loadingHistory.value = true
+  try {
+    const params = { since: sinceMs(), limit: HISTORY_PAGE }
+    if (!reset && oldestTs != null) params.until = oldestTs - 1
+    const resp = await api.get(`/devices/${dev}/points`, { params })
+    if (dev !== selectedDevice.value) return
+    const batch = resp.data.points || []
+    totalPoints.value = resp.data.total ?? 0
+    historyRows.value = historyRows.value.concat(batch)
+    if (batch.length) oldestTs = batch[batch.length - 1].ts
+    historyDone.value = batch.length < HISTORY_PAGE || historyRows.value.length >= totalPoints.value
+  } catch (e) {
+    console.error('load history failed:', e)
+  } finally {
+    loadingHistory.value = false
+  }
+}
+
 function refresh() {
   loadDevices()
-  loadTrajectory()
+  if (selectedDevice.value) {
+    loadTrajectory()
+    loadHistoryPage(true)
+  }
 }
+
+watch(selectedDevice, () => {
+  clearTrajectory()
+  totalPoints.value = 0
+  historyRows.value = []
+  historyDone.value = false
+  oldestTs = null
+  if (!selectedDevice.value) {
+    updateMarkers() // 回到"全部设备"视野
+    return
+  }
+  const d = selectedInfo.value
+  if (d && d.lat != null && d.lon != null) centerOn(d.lat, d.lon, true)
+  updateMarkers()
+  loadTrajectory()
+  loadHistoryPage(true)
+})
+
+watch(trajectoryHours, () => {
+  if (!selectedDevice.value) return
+  loadTrajectory()
+  loadHistoryPage(true)
+})
 
 function startAutoRefresh() {
   refreshTimer = setInterval(() => {
@@ -287,19 +538,6 @@ function stopAutoRefresh() {
     refreshTimer = null
   }
 }
-
-function formatTime(ms) {
-  if (!ms) return '—'
-  return new Date(ms).toLocaleString('zh-CN', { hour12: false })
-}
-
-watch(selectedDevice, (newVal) => {
-  if (newVal) {
-    selectedDeviceInfo.value = devices.value.find(d => d.device_id === newVal)
-  } else {
-    selectedDeviceInfo.value = null
-  }
-})
 </script>
 
 <style scoped>
@@ -307,43 +545,123 @@ watch(selectedDevice, (newVal) => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-height: 0;
+  background: var(--bg);
 }
 
-.controls {
+.toolbar {
+  flex: none;
   display: flex;
-  gap: 12px;
-  padding: 12px;
-  background: #f5f5f5;
-  border-bottom: 1px solid #ddd;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 0;
+  flex-wrap: wrap;
 }
+.toolbar select.field { min-width: 160px; }
+.hint { font-size: var(--fs-caption); }
 
-.controls select,
-.controls button {
-  padding: 6px 12px;
-  border: 1px solid #ddd;
-  border-radius: 4px;
-  background: white;
-  color: #333;
-}
-
-.map {
+.map-wrap {
+  position: relative;
   flex: 1;
-  min-height: 400px;
+  min-height: 0;
+}
+.map {
+  position: absolute;
+  inset: 0;
 }
 
-.device-info {
-  padding: 16px;
-  background: #f9f9f9;
-  border-top: 1px solid #ddd;
+.info-card {
+  position: absolute;
+  top: var(--sp-3);
+  right: var(--sp-3);
+  z-index: 500;
+  width: 240px;
+  padding: var(--sp-3);
+  box-shadow: var(--shadow-pop);
 }
+.info-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+.info-name {
+  font-weight: 600;
+  font-size: var(--fs-body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.info-card dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px var(--sp-3);
+  margin: 0;
+  font-size: var(--fs-table);
+}
+.info-card dt { color: var(--text-muted); }
+.info-card dd { margin: 0; color: var(--text); }
 
-.device-info h3 {
-  margin: 0 0 8px 0;
+.history {
+  flex: none;
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 280px;
 }
+.history-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  height: 40px;
+  padding: 0 var(--sp-4);
+  background: var(--surface-2);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: var(--fs-body);
+  transition: background var(--motion);
+}
+.history-head:disabled { cursor: default; }
+.history-head:not(:disabled):hover { background: var(--gray-100); }
+.history-title { font-weight: 500; color: var(--text); }
+.history-head .count { font-size: var(--fs-caption); }
+.chev {
+  margin-left: auto;
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+  transition: transform var(--motion);
+}
+.chev.open { transform: rotate(180deg); }
+.history.collapsed .history-head { border-bottom: none; }
 
-.device-info p {
-  margin: 4px 0;
-  font-size: 14px;
-  color: #666;
+.history-body {
+  overflow: auto;
+  min-height: 0;
 }
+.history-body .data-table td { height: var(--row-h-compact); padding: var(--sp-1) var(--sp-3); }
+.hist-row { cursor: pointer; }
+.empty-state.small { padding: var(--sp-6); font-size: var(--fs-table); }
+
+.history-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.end-note { font-size: var(--fs-caption); }
 </style>

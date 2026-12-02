@@ -13,7 +13,7 @@ android {
         applicationId = "com.kaicreator.location"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
+        versionCode = 4
         versionName = "0.3.0"
 
         // 上报地址与接入令牌的出厂默认值;可在 App 设置页覆盖。都只从 gradle 属性读,不进仓库:

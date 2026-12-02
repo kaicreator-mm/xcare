@@ -40,6 +40,7 @@ type LogEntry struct {
 type Device struct {
 	DeviceID      string          `json:"device_id"`
 	Name          string          `json:"name"`
+	Nickname      string          `json:"nickname"`
 	AppVersion    string          `json:"app_version"`
 	ConfigVersion int64           `json:"config_version"`
 	FirstSeen     int64           `json:"first_seen"`
@@ -101,7 +102,8 @@ CREATE TABLE IF NOT EXISTS devices(
     last_seen INTEGER NOT NULL,
     point_count INTEGER NOT NULL DEFAULT 0,
     android_sdk INTEGER,
-    diag TEXT
+    diag TEXT,
+    nickname TEXT
 );
 CREATE TABLE IF NOT EXISTS device_alias(
     old_device_id TEXT PRIMARY KEY,
@@ -159,7 +161,7 @@ func NewStore(path string) (*Store, error) {
 	for _, c := range cols {
 		colSet[c] = true
 	}
-	for _, col := range []struct{ name, decl string }{{"android_sdk", "INTEGER"}, {"diag", "TEXT"}} {
+	for _, col := range []struct{ name, decl string }{{"android_sdk", "INTEGER"}, {"diag", "TEXT"}, {"nickname", "TEXT"}} {
 		if !colSet[col.name] {
 			if _, err := db.Exec(fmt.Sprintf("ALTER TABLE devices ADD COLUMN %s %s", col.name, col.decl)); err != nil {
 				return nil, err
@@ -248,7 +250,7 @@ func (s *Store) IngestRecords(records []Record) error {
 func (s *Store) Devices() ([]Device, error) {
 	rows, err := s.db.Query(`
 		SELECT d.device_id,d.name,d.app_version,d.config_version,d.first_seen,d.last_seen,d.last_ts,
-		d.point_count,p.lat,p.lon,p.acc,p.provider,d.android_sdk,d.diag
+		d.point_count,p.lat,p.lon,p.acc,p.provider,d.android_sdk,d.diag,COALESCE(d.nickname,'')
 		FROM devices d LEFT JOIN points p ON p.device_id=d.device_id AND p.ts=d.last_ts
 		ORDER BY d.last_seen DESC`)
 	if err != nil {
@@ -263,10 +265,12 @@ func (s *Store) Devices() ([]Device, error) {
 		var provider *string
 		var androidSDK *int
 		var diag *string
+		var nickname string
 		if err := rows.Scan(&d.DeviceID, &d.Name, &d.AppVersion, &d.ConfigVersion, &d.FirstSeen, &d.LastSeen, &d.LastTS,
-			&d.PointCount, &lat, &lon, &acc, &provider, &androidSDK, &diag); err != nil {
+			&d.PointCount, &lat, &lon, &acc, &provider, &androidSDK, &diag, &nickname); err != nil {
 			return nil, err
 		}
+		d.Nickname = nickname
 		d.Lat = lat
 		d.Lon = lon
 		d.Acc = acc
@@ -280,6 +284,33 @@ func (s *Store) Devices() ([]Device, error) {
 		devices = append(devices, d)
 	}
 	return devices, nil
+}
+
+// SetNickname 设置/清除(空串)设备昵称。设备不存在返回 sql.ErrNoRows。
+func (s *Store) SetNickname(deviceID, nickname string) error {
+	res, err := s.db.Exec("UPDATE devices SET nickname=? WHERE device_id=?", nickname, deviceID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// PointsCount 时间范围内的定位点总数(供历史分页展示)
+func (s *Store) PointsCount(deviceID string, since, until int64) (int64, error) {
+	q := "SELECT COUNT(*) FROM points WHERE device_id=? AND ts>=?"
+	args := []interface{}{deviceID, since}
+	if until > 0 {
+		q += " AND ts<=?"
+		args = append(args, until)
+	}
+	var n int64
+	if err := s.db.QueryRow(q, args...).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // Points 获取设备的历史定位点
@@ -373,13 +404,14 @@ func (s *Store) MergeDevice(newID string, legacyIDs []string, now int64) ([]stri
 		// devices 行归并:新行不存在则整行改名(身份延续);存在则聚合字段后删旧行
 		var (
 			oName, oAppVer, oDiag sql.NullString
+			oNick                 sql.NullString
 			oFirst, oLast, oLastTS, oCount sql.NullInt64
 			oSDK                     sql.NullInt64
 			hasOld                   = true
 		)
-		err = tx.QueryRow(`SELECT name,app_version,first_seen,last_seen,last_ts,point_count,android_sdk,COALESCE(diag,'')
+		err = tx.QueryRow(`SELECT name,app_version,first_seen,last_seen,last_ts,point_count,android_sdk,COALESCE(diag,''),COALESCE(nickname,'')
 			FROM devices WHERE device_id=?`, old).
-			Scan(&oName, &oAppVer, &oFirst, &oLast, &oLastTS, &oCount, &oSDK, &oDiag)
+			Scan(&oName, &oAppVer, &oFirst, &oLast, &oLastTS, &oCount, &oSDK, &oDiag, &oNick)
 		if err == sql.ErrNoRows {
 			hasOld = false
 		} else if err != nil {
@@ -390,12 +422,13 @@ func (s *Store) MergeDevice(newID string, legacyIDs []string, now int64) ([]stri
 			var (
 				nFirst, nLast, nLastTS sql.NullInt64
 				nName, nAppVer, nDiag  sql.NullString
+				nNick                  sql.NullString
 				nSDK                   sql.NullInt64
 				hasNew                 = true
 			)
-			err = tx.QueryRow(`SELECT name,app_version,first_seen,last_seen,last_ts,COALESCE(diag,''),android_sdk
+			err = tx.QueryRow(`SELECT name,app_version,first_seen,last_seen,last_ts,COALESCE(diag,''),android_sdk,COALESCE(nickname,'')
 				FROM devices WHERE device_id=?`, newID).
-				Scan(&nName, &nAppVer, &nFirst, &nLast, &nLastTS, &nDiag, &nSDK)
+				Scan(&nName, &nAppVer, &nFirst, &nLast, &nLastTS, &nDiag, &nSDK, &nNick)
 			if err == sql.ErrNoRows {
 				hasNew = false
 			} else if err != nil {
@@ -439,9 +472,10 @@ func (s *Store) MergeDevice(newID string, legacyIDs []string, now int64) ([]stri
 				if diag == "" {
 					diag = "{}"
 				}
-				if _, err := tx.Exec(`UPDATE devices SET name=?,app_version=?,first_seen=?,last_seen=?,last_ts=?,android_sdk=?,diag=?
+				// 昵称是管理员资产:新 ID 未设置时继承旧 ID 的
+				if _, err := tx.Exec(`UPDATE devices SET name=?,app_version=?,first_seen=?,last_seen=?,last_ts=?,android_sdk=?,diag=?,nickname=?
 					WHERE device_id=?`,
-					mergeStr(nName, oName), mergeStr(nAppVer, oAppVer), first, last, lastTS, sdk, diag, newID); err != nil {
+					mergeStr(nName, oName), mergeStr(nAppVer, oAppVer), first, last, lastTS, sdk, diag, mergeStr(nNick, oNick), newID); err != nil {
 					tx.Rollback()
 					return merged, err
 				}

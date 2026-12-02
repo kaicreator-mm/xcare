@@ -17,10 +17,10 @@ OUT="app/src/main/assets/plugins"
 [ -f "$KEY" ] || { echo "缺少插件签名私钥 $KEY(首次用 java tools/PluginTool.java keygen signing 生成)"; exit 1; }
 
 # 插件名  版本  采集器实现类
-# location v5 = 被动采集器:自适应调度已收回 0.3.0 宿主,插件只负责取位;
-# 服务器上的 location v4 仅供 0.2.0 兼容线,不要对 0.3.0 设备做 v4→v5 之外的降级下发。
+# location v6 = 粗测先行:network/fused 粗测判静止时跳过 GPS;
+#   宿主 0.3.0+ 透传 lastFix/coarse 参数,0.2.0 兼容线自动回落插件自存 prefs(同一二进制两用)。
 PLUGINS=(
-  "location 5 com.kaicreator.location.plugin.location.LocationCollector"
+  "location 6 com.kaicreator.location.plugin.location.LocationCollector"
   "device   1 com.kaicreator.location.plugin.device.DeviceCollector"
   "cellwifi 1 com.kaicreator.location.plugin.cellwifi.CellWifiCollector"
   "sensor   1 com.kaicreator.location.plugin.sensor.SensorCollector"

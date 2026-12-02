@@ -2,8 +2,10 @@ package main
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -127,6 +129,7 @@ func main() {
 		v1.GET("/healthz", srv.handleHealthz)
 		v1.GET("/devices", srv.handleDevices)
 		v1.GET("/devices/:id/points", srv.handlePoints)
+		v1.POST("/devices/:id/nickname", srv.handleSetNickname)
 		v1.GET("/devices/:id/plugins", srv.handleDevicePlugins)
 		v1.GET("/devices/:id/logs", srv.handleDeviceLogs)
 		v1.POST("/devices/:id/plugins/:name/config", srv.handleUpdatePluginConfig)
@@ -376,13 +379,81 @@ func (s *Server) handlePoints(c *gin.Context) {
 	if limit > maxQueryRows {
 		limit = maxQueryRows
 	}
+	// sample>0:地图按缩放自适应 —— 先取满 maxQueryRows 再均匀抽稀到 sample 个点;
+	// 分页历史不传 sample,走原 limit 语义(ts DESC,前端用 until=最旧ts-1 翻页)
+	sample, _ := strconv.Atoi(c.Query("sample"))
+	if sample > maxQueryRows {
+		sample = maxQueryRows
+	}
 
-	points, err := s.store.Points(deviceID, since, until, limit)
+	fetchLimit := limit
+	if sample > 0 {
+		fetchLimit = maxQueryRows
+	}
+	points, err := s.store.Points(deviceID, since, until, fetchLimit)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "internal", "message": err.Error()}})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "deviceId": deviceID, "points": points})
+	if sample > 0 {
+		points = decimate(points, sample)
+	}
+	total, err := s.store.PointsCount(deviceID, since, until)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "internal", "message": err.Error()}})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "deviceId": deviceID, "points": points, "total": total})
+}
+
+// decimate 把按 ts 单调排列的点均匀抽稀到不超过 target 个(保留全时段覆盖,两端必取)
+func decimate(points []Point, target int) []Point {
+	if target <= 0 || len(points) <= target {
+		return points
+	}
+	out := make([]Point, 0, target)
+	step := float64(len(points)-1) / float64(target-1)
+	for i := 0; i < target; i++ {
+		out = append(out, points[int(float64(i)*step+0.5)])
+	}
+	return out
+}
+
+// handleSetNickname 设置设备昵称(空串=清除),仅管理会话/admin 令牌可用
+func (s *Server) handleSetNickname(c *gin.Context) {
+	cfg, err := s.cm.Get()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "config_unavailable", "message": err.Error()}})
+		return
+	}
+	if !s.tokenIn(c, []string{cfg.AdminToken()}) {
+		c.JSON(http.StatusUnauthorized, gin.H{"ok": false, "error": gin.H{"code": "unauthorized", "message": "admin token required"}})
+		return
+	}
+
+	var req struct {
+		Nickname string `json:"nickname"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "bad_request", "message": err.Error()}})
+		return
+	}
+	nickname := strings.TrimSpace(req.Nickname)
+	if len([]rune(nickname)) > 64 {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "bad_request", "message": "nickname too long (max 64 chars)"}})
+		return
+	}
+
+	deviceID := c.Param("id")
+	if err := s.store.SetNickname(deviceID, nickname); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": gin.H{"code": "device_not_found", "message": "unknown device"}})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "internal", "message": err.Error()}})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "deviceId": deviceID, "nickname": nickname})
 }
 
 // handleDevicePlugins 获取设备的插件列表和状态

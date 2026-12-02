@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -200,4 +202,116 @@ func TestPruneLogsAgeAndCap(t *testing.T) {
 	// 每设备上限:压到 cap=20000 以下不触发,这里改小验证逻辑用 count 查询存在即可
 	var cap int
 	s.db.QueryRow("SELECT COUNT(*) FROM app_logs GROUP BY device_id HAVING COUNT(*)>20000").Scan(&cap)
+}
+
+func TestNicknameLifecycle(t *testing.T) {
+	s := newTestStore(t)
+	seedPoints(t, s, "dev-a", 1000, 2000)
+
+	if err := s.SetNickname("dev-a", "爸爸的手机"); err != nil {
+		t.Fatal(err)
+	}
+	devs, err := s.Devices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) != 1 || devs[0].Nickname != "爸爸的手机" {
+		t.Fatalf("devices=%+v want nickname set", devs)
+	}
+
+	// 覆盖
+	if err := s.SetNickname("dev-a", "备用机"); err != nil {
+		t.Fatal(err)
+	}
+	devs, _ = s.Devices()
+	if devs[0].Nickname != "备用机" {
+		t.Fatalf("nickname=%q want 备用机", devs[0].Nickname)
+	}
+
+	// 清除
+	if err := s.SetNickname("dev-a", ""); err != nil {
+		t.Fatal(err)
+	}
+	devs, _ = s.Devices()
+	if devs[0].Nickname != "" {
+		t.Fatalf("nickname=%q want cleared", devs[0].Nickname)
+	}
+
+	// 半截上报(Ingest)不得抹掉昵称
+	if err := s.SetNickname("dev-a", "客厅平板"); err != nil {
+		t.Fatal(err)
+	}
+	seedPoints(t, s, "dev-a", 3000)
+	devs, _ = s.Devices()
+	if devs[0].Nickname != "客厅平板" {
+		t.Fatalf("ingest overwrote nickname: %q", devs[0].Nickname)
+	}
+
+	// 不存在的设备
+	if err := s.SetNickname("ghost", "x"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("ghost err=%v want sql.ErrNoRows", err)
+	}
+}
+
+func TestMergeDeviceNicknameInheritance(t *testing.T) {
+	// 新旧都存在:新 ID 无昵称 → 继承旧 ID
+	s := newTestStore(t)
+	seedPoints(t, s, "old-uuid", 1000)
+	if err := s.SetNickname("old-uuid", "小米旧机"); err != nil {
+		t.Fatal(err)
+	}
+	seedPoints(t, s, "a-stable", 2000)
+	if _, err := s.MergeDevice("a-stable", []string{"old-uuid"}, 9000); err != nil {
+		t.Fatal(err)
+	}
+	devs, _ := s.Devices()
+	for _, d := range devs {
+		if d.DeviceID == "a-stable" && d.Nickname != "小米旧机" {
+			t.Fatalf("merged nickname=%q want inherit 小米旧机", d.Nickname)
+		}
+	}
+
+	// 新 ID 已有昵称 → 不被旧 ID 覆盖
+	s2 := newTestStore(t)
+	seedPoints(t, s2, "old-uuid", 1000)
+	s2.SetNickname("old-uuid", "旧昵称")
+	seedPoints(t, s2, "a-stable", 2000)
+	s2.SetNickname("a-stable", "新昵称")
+	if _, err := s2.MergeDevice("a-stable", []string{"old-uuid"}, 9000); err != nil {
+		t.Fatal(err)
+	}
+	var nick string
+	s2.db.QueryRow("SELECT COALESCE(nickname,'') FROM devices WHERE device_id='a-stable'").Scan(&nick)
+	if nick != "新昵称" {
+		t.Fatalf("nickname=%q want 新昵称 preserved", nick)
+	}
+
+	// 旧行整行改名(新 ID 不存在)时昵称随行保留
+	s3 := newTestStore(t)
+	seedPoints(t, s3, "old-uuid", 1000)
+	s3.SetNickname("old-uuid", "改名带走")
+	if _, err := s3.MergeDevice("b-stable", []string{"old-uuid"}, 9000); err != nil {
+		t.Fatal(err)
+	}
+	s3.db.QueryRow("SELECT COALESCE(nickname,'') FROM devices WHERE device_id='b-stable'").Scan(&nick)
+	if nick != "改名带走" {
+		t.Fatalf("rename-path nickname=%q want 改名带走", nick)
+	}
+}
+
+func TestPointsCount(t *testing.T) {
+	s := newTestStore(t)
+	var tss []int64
+	for i := 1; i <= 100; i++ {
+		tss = append(tss, int64(i*1000))
+	}
+	seedPoints(t, s, "dev-c", tss...)
+	n, err := s.PointsCount("dev-c", 0, 0)
+	if err != nil || n != 100 {
+		t.Fatalf("count=%d err=%v want 100", n, err)
+	}
+	n, _ = s.PointsCount("dev-c", 1000, 50000)
+	if n != 50 {
+		t.Fatalf("windowed count=%d want 50", n)
+	}
 }

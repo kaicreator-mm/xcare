@@ -75,6 +75,9 @@ type AdaptiveConfig struct {
 	StationaryCountRequired  int     `json:"stationaryCountRequired"`
 	HighFreqTimeoutMinutes   int     `json:"highFreqTimeoutMinutes"`
 	AccuracyFilterMeters     float64 `json:"accuracyFilterMeters"`
+	// v6 粗测先行(location 插件 v6+):两次粗定位距离 ≤ Gate 且 Acc ≤ MaxAcc 时跳过 GPS
+	CoarseGateMeters   float64 `json:"coarseGateMeters"`
+	CoarseMaxAccMeters float64 `json:"coarseMaxAccMeters"`
 }
 
 // IntervalsConfig 采集时段频率配置
@@ -161,6 +164,12 @@ func (cm *ConfigManager) Get() (*Config, error) {
 	}
 	if cfg.Adaptive.AccuracyFilterMeters == 0 {
 		cfg.Adaptive.AccuracyFilterMeters = 200
+	}
+	if cfg.Adaptive.CoarseGateMeters == 0 {
+		cfg.Adaptive.CoarseGateMeters = 200
+	}
+	if cfg.Adaptive.CoarseMaxAccMeters == 0 {
+		cfg.Adaptive.CoarseMaxAccMeters = 400
 	}
 
 	// 管理员账号默认值

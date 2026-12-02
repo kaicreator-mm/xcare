@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -40,6 +41,9 @@ func newTestServer(t *testing.T) (*gin.Engine, *Store, string) {
 	}
 	e := gin.New()
 	e.POST("/report", srv.handleReport)
+	e.GET("/devices", srv.handleDevices)
+	e.GET("/devices/:id/points", srv.handlePoints)
+	e.POST("/devices/:id/nickname", srv.handleSetNickname)
 	return e, store, root
 }
 
@@ -49,6 +53,27 @@ func postReport(t *testing.T, e *gin.Engine, body map[string]interface{}) *httpt
 	req := httptest.NewRequest("POST", "/report", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer IT")
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, req)
+	return w
+}
+
+// adminPost 以 admin 令牌发 JSON POST(昵称/配置类端点鉴权路径)
+func adminPost(t *testing.T, e *gin.Engine, path string, body map[string]interface{}) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, _ := json.Marshal(body)
+	req := httptest.NewRequest("POST", path, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer AT")
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, req)
+	return w
+}
+
+func adminGet(t *testing.T, e *gin.Engine, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("GET", path, nil)
+	req.Header.Set("Authorization", "Bearer AT")
 	w := httptest.NewRecorder()
 	e.ServeHTTP(w, req)
 	return w
@@ -147,5 +172,108 @@ func TestReportUnsupportedProtocol(t *testing.T) {
 	w = postReport(t, e, map[string]interface{}{"v": 0, "deviceId": "d", "points": []interface{}{}})
 	if w.Code != 400 {
 		t.Fatalf("v=0 code=%d want 400", w.Code)
+	}
+}
+
+func TestNicknameEndpoint(t *testing.T) {
+	e, store, _ := newTestServer(t)
+	seedPoints(t, store, "dev-1", 1000, 2000, 3000)
+
+	// 无 token → 401
+	req := httptest.NewRequest("POST", "/devices/dev-1/nickname", bytes.NewReader([]byte(`{"nickname":"x"}`)))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("no-token code=%d want 401", w.Code)
+	}
+
+	// 设置(带首尾空白,应被 trim)
+	w = adminPost(t, e, "/devices/dev-1/nickname", map[string]interface{}{"nickname": "  小明的手机  "})
+	if w.Code != http.StatusOK {
+		t.Fatalf("set code=%d body=%s", w.Code, w.Body)
+	}
+
+	// 设备列表带回昵称
+	w = adminGet(t, e, "/devices")
+	if w.Code != http.StatusOK {
+		t.Fatalf("devices code=%d", w.Code)
+	}
+	var list struct {
+		Devices []Device `json:"devices"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Devices) != 1 || list.Devices[0].Nickname != "小明的手机" {
+		t.Fatalf("devices=%+v want nickname 小明的手机", list.Devices)
+	}
+
+	// 未知设备 → 404
+	w = adminPost(t, e, "/devices/ghost/nickname", map[string]interface{}{"nickname": "x"})
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unknown device code=%d want 404", w.Code)
+	}
+
+	// 空串清除
+	w = adminPost(t, e, "/devices/dev-1/nickname", map[string]interface{}{"nickname": ""})
+	if w.Code != http.StatusOK {
+		t.Fatalf("clear code=%d", w.Code)
+	}
+	var nick string
+	store.db.QueryRow("SELECT COALESCE(nickname,'') FROM devices WHERE device_id='dev-1'").Scan(&nick)
+	if nick != "" {
+		t.Fatalf("nickname=%q want cleared", nick)
+	}
+}
+
+func TestPointsSamplingAndPagingShape(t *testing.T) {
+	e, store, _ := newTestServer(t)
+	// 灌 120 个点,ts=1000..120000
+	var tss []int64
+	for i := 1; i <= 120; i++ {
+		tss = append(tss, int64(i*1000))
+	}
+	seedPoints(t, store, "dev-1", tss...)
+
+	// sample=10:抽稀到 10 个,但 total 是全量 120
+	w := adminGet(t, e, "/devices/dev-1/points?since=0&sample=10")
+	if w.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body)
+	}
+	var resp struct {
+		OK    bool    `json:"ok"`
+		Total int64   `json:"total"`
+		Pts   []Point `json:"points"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Total != 120 {
+		t.Fatalf("total=%d want 120", resp.Total)
+	}
+	if len(resp.Pts) != 10 {
+		t.Fatalf("sampled len=%d want 10", len(resp.Pts))
+	}
+	// 首尾覆盖(DESC 排列:最新在前)
+	if resp.Pts[0].TS != 120000 || resp.Pts[9].TS != 1000 {
+		t.Fatalf("endpoints not preserved: first=%d last=%d", resp.Pts[0].TS, resp.Pts[9].TS)
+	}
+
+	// 历史分页语义:limit=50 无 sample → 原样返回最近 50 个,ts DESC
+	w = adminGet(t, e, "/devices/dev-1/points?since=0&limit=50")
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Pts) != 50 || resp.Pts[0].TS != 120000 {
+		t.Fatalf("page1 len=%d first=%d want 50/120000", len(resp.Pts), resp.Pts[0].TS)
+	}
+	// until 游标翻下一页
+	w = adminGet(t, e, "/devices/dev-1/points?since=0&limit=50&until=70000")
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Pts) != 50 || resp.Pts[0].TS != 70000 {
+		t.Fatalf("page2 len=%d first=%d want 50/70000", len(resp.Pts), resp.Pts[0].TS)
 	}
 }
