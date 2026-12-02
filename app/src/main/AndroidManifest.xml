@@ -81,11 +81,14 @@
             android:name=".service.TickReceiver"
             android:exported="false" />
 
+        <!-- directBootAware:解锁前即收 LOCKED_BOOT,只记日志+挂顺延闹钟(凭据区此时不可用) -->
         <receiver
             android:name=".service.BootReceiver"
+            android:directBootAware="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>

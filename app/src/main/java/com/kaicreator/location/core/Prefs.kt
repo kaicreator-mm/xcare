@@ -1,25 +1,30 @@
 package com.kaicreator.location.core
 
 import android.content.Context
+import android.provider.Settings
 import com.kaicreator.location.BuildConfig
 import com.kaicreator.location.data.Db
 import java.util.UUID
+import org.json.JSONArray
 
 /**
  * 持久化状态(落在 SQLite 的 meta 表),可在任意线程读写:
  * 设备标识、服务器地址/令牌、服务器下发配置、调度状态。
+ * 0.3.0:设备 ID 改为 ANDROID_ID 派生(同签名密钥下卸载重装不变),旧随机 ID
+ * 记入 legacy 列表由服务器一次性归并;关键项顺带镜像到 BootStore(锁屏前可读)。
  */
-class Prefs private constructor(private val db: Db) {
+class Prefs private constructor(private val db: Db, private val context: Context) {
 
     companion object {
         @Volatile
         private var instance: Prefs? = null
 
         fun get(context: Context): Prefs = instance ?: synchronized(this) {
-            instance ?: Prefs(Db.get(context)).also { instance = it }
+            instance ?: Prefs(Db.get(context), context.applicationContext).also { instance = it }
         }
 
         private const val K_DEVICE_ID = "device_id"
+        private const val K_LEGACY_IDS = "legacy_device_ids"
         private const val K_SERVER_URL = "server_url"
         private const val K_TOKEN = "token"
         private const val K_CONFIG = "config"
@@ -34,20 +39,94 @@ class Prefs private constructor(private val db: Db) {
         private const val K_UPDATE_SEEN = "update_seen_code"
         private const val K_PENDING_UPDATE = "pending_update"
         private const val K_PLUGINS = "plugins_state"
+        // 0.3.0 日志与自适应调度状态
+        private const val K_LOG_CURSOR = "log_cursor"
+        private const val K_LAST_FIX_LAT = "last_fix_lat"
+        private const val K_LAST_FIX_LON = "last_fix_lon"
+        private const val K_LAST_FIX_ACC = "last_fix_acc"
+        private const val K_LAST_FIX_TS = "last_fix_ts"
+        private const val K_STATIONARY_COUNT = "stationary_count"
+        private const val K_HIGH_FREQ = "high_freq"
+        private const val K_IDLE_DUE_AT = "idle_due_at"
+        private const val K_IDLE_INTERVAL = "idle_interval_min"
+
+        /** Galaxy S5/S6 时代全设备撞车的著名坏 ANDROID_ID */
+        private const val BAD_ANDROID_ID = "9774d56d682e549c"
     }
 
-    /** 首次调用时生成并落库;只有清除应用数据或卸载重装才会变化 */
-    @Synchronized
-    fun deviceId(): String =
-        db.getMeta(K_DEVICE_ID) ?: UUID.randomUUID().toString().also { db.putMeta(K_DEVICE_ID, it) }
+    @Volatile
+    private var cachedDeviceId: String? = null
+
+    /**
+     * 稳定设备 ID:`a-` 前缀 = ANDROID_ID 派生(重装不变),`r-` = 随机回落(旧行为)。
+     * 从旧随机 ID 升级时,旧值进 [legacyDeviceIds],由服务器 merge 后回执清理。
+     */
+    fun deviceId(): String = cachedDeviceId ?: synchronized(this) {
+        cachedDeviceId ?: resolveDeviceId().also { cachedDeviceId = it }
+    }
+
+    private fun resolveDeviceId(): String {
+        val stored = db.getMeta(K_DEVICE_ID)?.takeIf { it.isNotBlank() }
+        val android = try {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+        } catch (t: Throwable) {
+            L.w("android_id read failed", t)
+            null
+        }
+        val usable = android?.takeIf {
+            it.length in 12..32 && it != BAD_ANDROID_ID && it.all { c -> c.isLetterOrDigit() }
+        }
+        val stable = usable?.let { "a-" + it.lowercase() }
+        if (stored == null) {
+            val id = stable ?: ("r-" + UUID.randomUUID())
+            db.putMeta(K_DEVICE_ID, id)
+            BootStore.put(context, BootStore.KEY_DEVICE_ID, id)
+            L.i("device id assigned: $id (source=${if (stable != null) "android_id" else "random"})")
+            return id
+        }
+        if (stable != null && stored != stable) {
+            // 0.2.0 时代的随机 UUID(或更早回落)→ 稳定 ID,一次性登记 legacy 供服务器归并
+            val legacy = legacyDeviceIds().toMutableList()
+            if (stored !in legacy) legacy += stored
+            db.putMeta(K_LEGACY_IDS, JSONArray(legacy).toString())
+            db.putMeta(K_DEVICE_ID, stable)
+            BootStore.put(context, BootStore.KEY_DEVICE_ID, stable)
+            L.i("device id migrated: $stored -> $stable (legacy registered)")
+            return stable
+        }
+        return stored
+    }
+
+    /** 待服务器归并的旧设备 ID(上报携带,收到 mergedDevices 回执后移除) */
+    fun legacyDeviceIds(): List<String> = try {
+        db.getMeta(K_LEGACY_IDS)?.let { text ->
+            val arr = JSONArray(text)
+            (0 until arr.length()).map { arr.getString(it) }
+        } ?: emptyList()
+    } catch (e: org.json.JSONException) {
+        L.w("legacy ids corrupted", e)
+        emptyList()
+    }
+
+    fun ackMergedDevices(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val rest = legacyDeviceIds().filterNot { it in ids }
+        db.putMeta(K_LEGACY_IDS, if (rest.isEmpty()) null else JSONArray(rest).toString())
+    }
 
     var serverUrl: String
         get() = db.getMeta(K_SERVER_URL)?.takeIf { it.isNotBlank() } ?: BuildConfig.DEFAULT_SERVER_URL
-        set(value) = db.putMeta(K_SERVER_URL, value.trim())
+        set(value) {
+            db.putMeta(K_SERVER_URL, value.trim())
+            BootStore.put(context, BootStore.KEY_SERVER_URL, value.trim())
+        }
 
     var token: String
         get() = db.getMeta(K_TOKEN) ?: BuildConfig.DEFAULT_INGEST_TOKEN
-        set(value) = db.putMeta(K_TOKEN, value.trim())
+        set(value) {
+            db.putMeta(K_TOKEN, value.trim())
+            BootStore.put(context, BootStore.KEY_TOKEN, value.trim())
+        }
 
     var config: AppConfig
         get() = AppConfig.parse(db.getMeta(K_CONFIG)) ?: AppConfig.DEFAULT
@@ -56,7 +135,10 @@ class Prefs private constructor(private val db: Db) {
     /** 用户总开关:开启后才会开机自启、按周期记录 */
     var trackingEnabled: Boolean
         get() = db.getMeta(K_ENABLED) == "1"
-        set(value) = db.putMeta(K_ENABLED, if (value) "1" else "0")
+        set(value) {
+            db.putMeta(K_ENABLED, if (value) "1" else "0")
+            BootStore.put(context, BootStore.KEY_ENABLED, if (value) "1" else "0")
+        }
 
     /** 最近一个记录周期的起点时刻 */
     var lastTickAt: Long
@@ -128,6 +210,54 @@ class Prefs private constructor(private val db: Db) {
         states.forEach { (name, s) -> obj.put(name, s.toJson()) }
         db.putMeta(K_PLUGINS, obj.toString())
     }
+
+    // ---- 0.3.0:日志上传游标 ----
+
+    /** 已成功上传的最大日志 seq;只增不减 */
+    var logCursor: Long
+        get() = long(K_LOG_CURSOR)
+        set(value) {
+            if (value > logCursor) db.putMeta(K_LOG_CURSOR, value.toString())
+        }
+
+    // ---- 0.3.0:宿主侧自适应调度状态(从插件内存态迁来,进程重启不丢) ----
+
+    /** 最近一次有效定位;lat=0&lon=0 表示没有 */
+    var lastFixLat: Double
+        get() = db.getMeta(K_LAST_FIX_LAT)?.toDoubleOrNull() ?: 0.0
+        set(value) = db.putMeta(K_LAST_FIX_LAT, value.toString())
+
+    var lastFixLon: Double
+        get() = db.getMeta(K_LAST_FIX_LON)?.toDoubleOrNull() ?: 0.0
+        set(value) = db.putMeta(K_LAST_FIX_LON, value.toString())
+
+    var lastFixAcc: Double
+        get() = db.getMeta(K_LAST_FIX_ACC)?.toDoubleOrNull() ?: -1.0
+        set(value) = db.putMeta(K_LAST_FIX_ACC, value.toString())
+
+    var lastFixTs: Long
+        get() = long(K_LAST_FIX_TS)
+        set(value) = db.putMeta(K_LAST_FIX_TS, value.toString())
+
+    /** 连续"位移小于静止阈值"的次数,达到 stationaryCountRequired 判定静止 */
+    var stationaryCount: Int
+        get() = db.getMeta(K_STATIONARY_COUNT)?.toIntOrNull() ?: 0
+        set(value) = db.putMeta(K_STATIONARY_COUNT, value.coerceAtLeast(0).toString())
+
+    /** true=高频(移动)模式 */
+    var highFrequency: Boolean
+        get() = db.getMeta(K_HIGH_FREQ) == "1"
+        set(value) = db.putMeta(K_HIGH_FREQ, if (value) "1" else "0")
+
+    /** 静止态下一次采集的计划时刻(不挂精确闹钟,由 15 分钟 WorkManager 地板到点触发);0=不在静止态 */
+    var idleDueAt: Long
+        get() = long(K_IDLE_DUE_AT)
+        set(value) = db.putMeta(K_IDLE_DUE_AT, value.toString())
+
+    /** 静止态采集周期(分钟),由状态机决定 */
+    var idleIntervalMin: Int
+        get() = db.getMeta(K_IDLE_INTERVAL)?.toIntOrNull() ?: 15
+        set(value) = db.putMeta(K_IDLE_INTERVAL, value.coerceIn(1, 1440).toString())
 
     private fun long(key: String): Long = db.getMeta(key)?.toLongOrNull() ?: 0L
 }

@@ -68,6 +68,7 @@
               <span v-if="!d.diag?.bgLoc" class="error">无后台定位</span>
               <span v-if="hasPluginErrors(d)" class="error">插件失败</span>
             </template>
+            <button class="logs-btn" @click="$emit('view-logs', d.device_id)">日志</button>
           </td>
         </tr>
       </tbody>
@@ -80,6 +81,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import api from '../api'
 
 const devices = ref([])
+defineEmits(['view-logs'])
 
 const onlineCount = computed(() => devices.value.filter(d => !isOffline(d)).length)
 const offlineCount = computed(() => devices.value.filter(d => isOffline(d)).length)
@@ -235,5 +237,16 @@ tr.error {
 }
 .stat.warn .value {
   color: #9e9e9e;
+}
+
+.logs-btn {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border: 1px solid #1976d2;
+  background: white;
+  color: #1976d2;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
 }
 </style>

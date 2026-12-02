@@ -19,7 +19,10 @@ import (
 )
 
 const (
-	supportedProtocol = 1
+	// 协议版本:1=0.1.x/0.2.0 兼容线(长期),2=0.3.0+(legacy 设备归并/日志上报/logLevel 等)。
+	// v1 客户端的响应形态被严格限制在它实际解析的键集内,新能力只对 v2 出现。
+	minProtocol       = 1
+	maxProtocol       = 2
 	maxBodyBytes      = 2 * 1024 * 1024
 	maxPoints         = 1000
 	maxQueryRows      = 5000
@@ -53,6 +56,8 @@ type ReportRequest struct {
 	Diag           json.RawMessage `json:"diag"`
 	Points         []Point         `json:"points"`
 	Records        []Record        `json:"records"`
+	LegacyDeviceIds []string       `json:"legacyDeviceIds"` // 重装前的旧随机 ID,触发一次性归并
+	Logs           []LogLine       `json:"logs"`            // 应用日志增量(0.3.0+)
 }
 
 // ReportResponse 上报响应。Config 是面向客户端的扁平配置(见 ConfigManager.ClientConfig),
@@ -66,6 +71,7 @@ type ReportResponse struct {
 	App             *AppRelease            `json:"app"`
 	RecordsAccepted bool                   `json:"recordsAccepted"`
 	Plugins         []PluginOffer          `json:"plugins"`
+	MergedDevices   []string               `json:"mergedDevices,omitempty"` // 确认归并完成的旧 ID
 }
 
 // AppRelease 应用发布信息
@@ -122,6 +128,7 @@ func main() {
 		v1.GET("/devices", srv.handleDevices)
 		v1.GET("/devices/:id/points", srv.handlePoints)
 		v1.GET("/devices/:id/plugins", srv.handleDevicePlugins)
+		v1.GET("/devices/:id/logs", srv.handleDeviceLogs)
 		v1.POST("/devices/:id/plugins/:name/config", srv.handleUpdatePluginConfig)
 		v1.GET("/config", srv.handleConfig)
 		v1.POST("/config", srv.handleUpdateConfig)
@@ -178,13 +185,39 @@ func (s *Server) handleReport(c *gin.Context) {
 		return
 	}
 
-	if req.V != supportedProtocol {
-		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "unsupported_version", "message": fmt.Sprintf("protocol version %d is not supported", req.V)}})
+	if req.V < minProtocol || req.V > maxProtocol {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "unsupported_version", "message": fmt.Sprintf("protocol version %d is not in %d..%d", req.V, minProtocol, maxProtocol)}})
+		return
+	}
+
+	if len(req.DeviceID) == 0 || len(req.DeviceID) > 128 {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "bad_request", "message": "deviceId required (1..128 chars)"}})
 		return
 	}
 
 	now := time.Now().UnixMilli()
 	points, rejected := s.parsePoints(req.Points, now)
+
+	// 一次性设备归并(v2+):重装前的旧随机 ID → 新稳定 ID(必须在 Ingest 前,老行改名延续身份)
+	mergedDevices := []string{}
+	if req.V >= 2 && len(req.LegacyDeviceIds) > 0 {
+		m, err := s.store.MergeDevice(req.DeviceID, req.LegacyDeviceIds, now)
+		if err != nil {
+			log.Printf("merge device error: %v", err) // 非致命:本次照常入库,alias 未写,下次上报自动重试
+		} else {
+			// MergeDevice 全部成功(含空历史)→ 全量回执,客户端据此清本地 legacy 列表
+			for _, old := range req.LegacyDeviceIds {
+				if old != "" && old != req.DeviceID {
+					mergedDevices = append(mergedDevices, old)
+				}
+			}
+			for _, old := range m {
+				if err := s.cm.MigrateDeviceRefs(old, req.DeviceID); err != nil {
+					log.Printf("migrate config refs error old=%s: %v", old, err)
+				}
+			}
+		}
+	}
 
 	// 存储定位点
 	fresh, err := s.store.Ingest(req.DeviceID, req.DeviceName, req.AppVersion, req.ConfigVersion, points, now, req.AndroidSDK, req.Diag)
@@ -201,16 +234,43 @@ func (s *Server) handleReport(c *gin.Context) {
 		}
 	}
 
-	s.store.PruneIfDue(cfg.ServerRetentionDays, now)
-
-	// 面向客户端的扁平配置(无凭据),自适应参数与固定点由服务器学习后一并下发
-	adaptiveCfg := s.am.OptimizeAdaptiveParams(req.DeviceID)
-	fixedLocations := s.am.LearnFixedLocations(req.DeviceID, 7)
-	clientCfg, err := s.cm.ClientConfig(req.DeviceID, fixedLocations)
-	if err != nil {
-		clientCfg = map[string]interface{}{"version": cfg.Version}
+	// 应用日志增量入库(v2+;失败非致命,客户端游标未收到即下次重发)
+	if req.V >= 2 && len(req.Logs) > 0 {
+		if _, err := s.store.InsertLogs(req.DeviceID, req.Logs, now); err != nil {
+			log.Printf("insert logs error: %v", err)
+		}
 	}
-	clientCfg["adaptive"] = adaptiveCfg
+
+	s.store.PruneIfDue(cfg.ServerRetentionDays, now)
+	s.store.PruneLogs(now)
+
+	// 面向客户端的扁平配置(无凭据)。响应形态按协议版本严格隔离:
+	// v1 = 0.2.0 现解析键集(不加任何新键);v2 = 增 adaptive/intervals/fixedLocations/logLevel
+	var clientCfg map[string]interface{}
+	if req.V >= 2 {
+		adaptiveCfg := s.am.OptimizeAdaptiveParams(req.DeviceID)
+		fixedLocations := s.am.LearnFixedLocations(req.DeviceID, 7)
+		clientCfg, err = s.cm.ClientConfig(req.DeviceID, fixedLocations, 2)
+		if err != nil {
+			clientCfg = map[string]interface{}{"version": cfg.Version,
+				"recordIntervalMinutes": cfg.Settings.RecordIntervalMinutes,
+				"uploadIntervalMinutes":   cfg.Settings.UploadIntervalMinutes,
+				"fixTimeoutSeconds":       cfg.Settings.FixTimeoutSeconds,
+				"retentionDays":           cfg.Settings.RetentionDays,
+				"plugins":                 map[string]PluginSetting{}}
+		}
+		clientCfg["adaptive"] = adaptiveCfg
+	} else {
+		clientCfg, err = s.cm.ClientConfig(req.DeviceID, nil, 1)
+		if err != nil {
+			clientCfg = map[string]interface{}{"version": cfg.Version,
+				"recordIntervalMinutes": cfg.Settings.RecordIntervalMinutes,
+				"uploadIntervalMinutes":   cfg.Settings.UploadIntervalMinutes,
+				"fixTimeoutSeconds":       cfg.Settings.FixTimeoutSeconds,
+				"retentionDays":           cfg.Settings.RetentionDays,
+				"plugins":                 map[string]PluginSetting{}}
+		}
+	}
 
 	// 获取插件清单（灰度发布）
 	plugins := s.pm.ListOffers(req.DeviceID)
@@ -218,7 +278,7 @@ func (s *Server) handleReport(c *gin.Context) {
 	// 获取应用发布信息
 	app := s.getAppRelease()
 
-	log.Printf("report device=%s points=%d new=%d config_version=%d", req.DeviceID, len(points), fresh, req.ConfigVersion)
+	log.Printf("report device=%s proto=%d points=%d new=%d logs=%d config_version=%d", req.DeviceID, req.V, len(points), fresh, len(req.Logs), req.ConfigVersion)
 
 	c.JSON(http.StatusOK, ReportResponse{
 		OK:              true,
@@ -229,7 +289,29 @@ func (s *Server) handleReport(c *gin.Context) {
 		App:             app,
 		RecordsAccepted: true,
 		Plugins:         plugins,
+		MergedDevices:   mergedDevices,
 	})
+}
+
+// handleDeviceLogs 查询设备应用日志(管理会话)
+func (s *Server) handleDeviceLogs(c *gin.Context) {
+	cfg, err := s.cm.Get()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "config_unavailable", "message": err.Error()}})
+		return
+	}
+	if !s.tokenIn(c, []string{cfg.AdminToken()}) {
+		c.JSON(http.StatusUnauthorized, gin.H{"ok": false, "error": gin.H{"code": "unauthorized", "message": "admin token required"}})
+		return
+	}
+	since, _ := strconv.ParseInt(c.Query("since"), 10, 64)
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	logs, err := s.store.DeviceLogs(c.Param("id"), since, c.Query("level"), limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "internal", "message": err.Error()}})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "logs": logs})
 }
 
 // parsePoints 解析定位点，返回有效点和拒绝数
@@ -369,7 +451,12 @@ func (s *Server) handleConfig(c *gin.Context) {
 	}
 
 	deviceID := c.Query("deviceId")
-	clientCfg, err := s.cm.ClientConfig(deviceID, nil)
+	// 管理端预览默认按 v2 形态;传 protocol=1 查看 0.2.0 实际收到的键集
+	proto := 2
+	if p, e := strconv.Atoi(c.Query("protocol")); e == nil && p >= minProtocol && p <= maxProtocol {
+		proto = p
+	}
+	clientCfg, err := s.cm.ClientConfig(deviceID, nil, proto)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "internal", "message": err.Error()}})
 		return

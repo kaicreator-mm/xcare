@@ -20,6 +20,8 @@ type Config struct {
 	PluginRollout      map[string]PluginRollout   `json:"pluginRollout"`
 	Adaptive           AdaptiveConfig             `json:"adaptive"`
 	Intervals          IntervalsConfig            `json:"intervals"`
+	LogLevel           string                     `json:"logLevel"`          // off/error/warn/info(默认 warn)
+	DeviceLogLevels    map[string]string          `json:"deviceLogLevels"`   // 按设备覆盖(事故期调 info 全量)
 }
 
 // PluginSetting 单个采集插件的启停与周期(客户端 AppConfig.PluginSetting 对应)
@@ -169,6 +171,13 @@ func (cm *ConfigManager) Get() (*Config, error) {
 		cfg.Admin.Password = "admin123"
 	}
 
+	// 日志级别:非法值回落 warn
+	switch cfg.LogLevel {
+	case "off", "error", "warn", "info":
+	default:
+		cfg.LogLevel = "warn"
+	}
+
 	// 采集时段频率默认值
 	if cfg.Intervals.Moving == 0 {
 		cfg.Intervals.Moving = 1
@@ -227,6 +236,58 @@ var defaultPluginIntervals = map[string]int{
 	"apps":     1440,
 }
 
+// MigrateDeviceRefs 设备 ID 归并后,把 config.json 里引用旧 ID 的地方追加新 ID
+// (pluginRollout.targetDevices / deviceSettings / devicePlugins / deviceLogLevels)。
+// 旧引用保留:历史数据查询仍按旧 ID 命中。无变化时不落盘。
+func (cm *ConfigManager) MigrateDeviceRefs(oldID, newID string) error {
+	cfg, err := cm.Get()
+	if err != nil {
+		return err
+	}
+	changed := false
+	for name, r := range cfg.PluginRollout {
+		hit := false
+		for _, t := range r.TargetDevices {
+			if t == newID {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			for _, t := range r.TargetDevices {
+				if t == oldID {
+					r.TargetDevices = append(r.TargetDevices, newID)
+					cfg.PluginRollout[name] = r
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	if v, ok := cfg.DeviceSettings[oldID]; ok {
+		if _, exists := cfg.DeviceSettings[newID]; !exists {
+			cfg.DeviceSettings[newID] = v
+			changed = true
+		}
+	}
+	if v, ok := cfg.DevicePlugins[oldID]; ok {
+		if _, exists := cfg.DevicePlugins[newID]; !exists {
+			cfg.DevicePlugins[newID] = v
+			changed = true
+		}
+	}
+	if v, ok := cfg.DeviceLogLevels[oldID]; ok {
+		if _, exists := cfg.DeviceLogLevels[newID]; !exists {
+			cfg.DeviceLogLevels[newID] = v
+			changed = true
+		}
+	}
+	if changed {
+		return cm.Save(cfg)
+	}
+	return nil
+}
+
 // EffectivePlugins 某设备生效的逐插件配置(默认值 ← 全局 ← 设备覆盖)
 func (cm *ConfigManager) EffectivePlugins(deviceID string) (map[string]PluginSetting, error) {
 	cfg, err := cm.Get()
@@ -256,9 +317,11 @@ func (cm *ConfigManager) EffectivePlugins(deviceID string) (map[string]PluginSet
 	return out, nil
 }
 
-// ClientConfig 生成上报响应里的 config 对象:扁平键名(与 Python 版及客户端
-// AppConfig.fromJson 契约一致),且**绝不包含 tokens/admin 等凭据**。
-func (cm *ConfigManager) ClientConfig(deviceID string, fixedLocations []FixedLocation) (map[string]interface{}, error) {
+// ClientConfig 生成上报响应里的 config 对象:扁平键名(与客户端 AppConfig.fromJson
+// 契约一致),且**绝不包含 tokens/admin 等凭据**。
+// protocol=1 只输出 0.2.0 现解析的键(严格兼容线);protocol>=2 追加
+// adaptive/intervals/fixedLocations/logLevel(0.3.0+)。
+func (cm *ConfigManager) ClientConfig(deviceID string, fixedLocations []FixedLocation, protocol int) (map[string]interface{}, error) {
 	cfg, err := cm.EffectiveConfig(deviceID)
 	if err != nil {
 		return nil, err
@@ -267,6 +330,14 @@ func (cm *ConfigManager) ClientConfig(deviceID string, fixedLocations []FixedLoc
 	if err != nil {
 		return nil, err
 	}
+	logLevel := cfg.LogLevel
+	if dev, ok := cfg.DeviceLogLevels[deviceID]; ok && dev != "" {
+		switch dev {
+		case "off", "error", "warn", "info":
+			logLevel = dev
+		}
+	}
+	// v1 兼容线:严格等于 0.2.0 客户端 AppConfig.fromJson 实际解析的键集,不多发一个
 	out := map[string]interface{}{
 		"version":               cfg.Version,
 		"recordIntervalMinutes": cfg.Settings.RecordIntervalMinutes,
@@ -274,11 +345,14 @@ func (cm *ConfigManager) ClientConfig(deviceID string, fixedLocations []FixedLoc
 		"fixTimeoutSeconds":     cfg.Settings.FixTimeoutSeconds,
 		"retentionDays":         cfg.Settings.RetentionDays,
 		"plugins":               plugins,
-		"adaptive":              cfg.Adaptive,
-		"intervals":             cfg.Intervals,
 	}
-	if len(fixedLocations) > 0 {
-		out["fixedLocations"] = fixedLocations
+	if protocol >= 2 {
+		out["adaptive"] = cfg.Adaptive
+		out["intervals"] = cfg.Intervals
+		out["logLevel"] = logLevel
+		if len(fixedLocations) > 0 {
+			out["fixedLocations"] = fixedLocations
+		}
 	}
 	return out, nil
 }

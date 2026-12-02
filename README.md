@@ -6,7 +6,49 @@
 |---|---|---|
 | `app/`（宿主）+ `contract/`（契约）+ `plugin-*/`（5 个采集插件），Kotlin，只用系统框架 API | `server-go/`：Go + Gin + SQLite（`server/` 为早期 Python 版） | `web/`：Vue 3 + Vite，Leaflet / Google Maps 双地图 |
 
-上报服务器部署在 CI 服务器上，经 Caddy 以 `https://ci.kaicreator.com/location/` 对外提供。
+上报服务器部署在 CI 服务器上，经 Caddy 以 `https://ci.kaicreator.com/location/` 对外提供。服务端同时兼容两代客户端，**按协议版本分流响应**（见下）。
+
+## 0.3.0：稳定设备 ID、保活/省电重构、日志上报
+
+**版本矩阵与兼容承诺**：0.2.0（协议 v1）是**长期兼容线**——已装机群不升级也能永远正常工作，服务端对 v1 的响应形态严格锁定在它解析的键集，不发任何新字段。0.3.0（协议 v2）解决三件事：
+
+### 1. 设备 ID 重装不变
+
+- 新格式 `a-<ANDROID_ID>`：ANDROID_ID 按 **签名密钥 × 用户 × 设备** 派生，卸载重装（同签名）不变，服务器端数据自然延续。异常/坏值（如著名的 `9774d56d682e549c`）回落 `r-<uuid>` 老行为。
+- 升级首报把旧的随机 UUID 放进 `legacyDeviceIds`，服务器 `MergeDevice` 一次性把 points/devices 历史归并到新 ID（`device_alias` 表幂等），完成后回执 `mergedDevices`，客户端清列表。config.json 中引用旧 ID 的灰度/配置键同步追加新 ID。
+- ⚠️ **签名密钥即设备身份**：换 keystore = 全部设备 ID 变化 + 已装设备无法覆盖升级。密钥固化在构建机之外的 `C:/Dev/keys/xcare-debug.jks`（与已装机群同源），构建参数 `-PXCARE_KEYSTORE=<path> -PXCARE_KEYSTORE_PASSWORD=...`；**所有构建（含 CI）必须用同一份**，离线备份等级同插件签名私钥。
+- 重装后设备 ID 不变已在模拟器 E2E 实测：卸载重装后 `a-7a83d6bf96bf45f7` 保持一致。
+
+### 2. 保活加强 + WorkManager 省电调度
+
+| 层 | 机制 |
+|---|---|
+| 常驻 | 定位前台服务 + START_STICKY + `stopWithTask=false`（不变） |
+| 地板 | **WorkManager 周期 15 分钟**：看门狗（服务死→拉活，拉不动→60s 闹钟兜底）+ 静止态到期点火 + 充电即恢复节奏。任务落盘，重启/清闹钟后系统自动恢复 |
+| 高频 | **移动态才挂每分钟精确闹钟**（AlarmManager 唯一用途）；转静止→cancel，静止=零精确闹钟 |
+| 静止 | 状态机周期（移动 1 / 普通 15 / 固定点白天 30 / 夜间 120 分钟，全部服务器可配）由 `idleDueAt` 记录，地板到点触发 |
+| 低电 | ≤15% 或省电模式：静止周期 ×4（下限 2h）+ 停定时 GPS；**移动优先**——计步传感器（TYPE_STEP_DETECTOR，硬件协处理，无需 GMS）检到步伐立即恢复采集，长途旅行不断档；充电=恢复常规并补传 |
+| 重启 | `LOCKED_BOOT_COMPLETED`（directBootAware，解锁前记录+挂顺延闹钟）→ `BOOT_COMPLETED` 常规自启；离线时上报走带 CONNECTED 约束的 WorkManager job，联网自动补传 |
+| 自适应 | 从插件收回**宿主**（`core/Adaptive.kt` 纯函数状态机，状态落 SQLite，进程重启不丢）；服务器 `adaptive/intervals/fixedLocations` 全链路生效（v4 插件时代三处断键修复） |
+
+### 3. 应用日志上报（排查"重启后没反应"）
+
+- `core/L.kt`：logcat 之外写滚动文件（2×256KB）+ 内存环；启动/闹钟/tick/上报/FGS 失败/配置应用等关键事件全落盘；**UncaughtExceptionHandler 先落崩溃栈再交还系统**。
+- 上报随 v2 请求体增量携带（游标只随成功推进，单次 ≤36KB）；服务器存 `app_logs`（幂等、7 天 + 每设备 2 万行上限）。
+- **远程调级**：config.json `logLevel`（off/error/warn/info，默认 warn）+ `deviceLogLevels` 按设备覆盖——事故期把该设备调到 info 全量回传，平时静默。
+- 管理端「日志」页：设备 + 级别 + 时间窗过滤、E 级高亮、自动刷新；设备/健康页有直达入口。
+- 0.2.0 兼容线无日志设施（在宿主内，插件通道带不上），仅有 diag 快照——已知限制。
+
+### 协议版本分流（服务端）
+
+| | v1（0.1.x/0.2.0） | v2（0.3.0+） |
+|---|---|---|
+| 请求 | 无 legacy/logs | + `legacyDeviceIds`、`logs` |
+| 响应 config | 严格 6 键（version/record/upload/fixTimeout/retention/plugins） | + `adaptive`、`intervals`、`fixedLocations`、`logLevel` |
+| 响应 | 无 | + `mergedDevices` 回执 |
+| 归并/日志入库 | 即使伪造字段也被忽略 | 生效 |
+
+灰度矩阵：`pluginRollout.location` 的 v4（自调度版）只留在 0.2.0 设备；0.3.0 内置 **location v5**（瘦回被动采集器，`tools/build-plugins.sh` 版本表），不需要也不应对 0.2.0 设备下发。
 
 ### 前端构建与密钥
 
@@ -226,6 +268,19 @@ cp app-release.apk /root/location-server/app/latest.apk
 
 - **小米**：连续一小时按分钟记录（52/60 个周期），定位来源 GPS，熄屏期间记录不中断、上传被系统推迟（恢复后整批补传）。location v4 自适应插件实测「移动约 1 分钟、静止几十分钟」不同间隔。
 - **ZTE**：应用新配置后只工作了一个周期就停了，原因未查清（需要看设备状态页）。
+
+### 0.3.0 模拟器 E2E（API 36 / 同证书）
+
+| 场景 | 结果 |
+|---|---|
+| 0.2.0 `install -r` 无缝升级 | ✓ 覆盖安装成功，首报 `proto=2` + legacy → 服务器 merge（旧 3 点迁入新设备、first_seen 延续、alias 落库、旧行删除）→ 客户端收 `mergedDevices` 回执 |
+| **卸载重装设备 ID 不变** | ✓ `a-7a83d6bf96bf45f7` 重装后一致，服务器幂等命中无重复 alias |
+| 崩溃可回查 | ✓ `am crash` → 持久化 E 级栈 → 重启进程后下次上报带 `logs` → 服务端 `app_logs` + Web 日志页可见 |
+| 进程被杀复活 | ✓ kill -9 后 START_STICKY 秒级复活；WorkManager 地板 job 常驻（15min 看门狗） |
+| 低电/省电档 | ✓ 5% + 省电模式 → `adaptive: ... interval=480min batt=5%/LOW`（静止×4 且 floor 120，夜间固定点 120×4） |
+| 断网排队 | ✓ 离线 `flush: offline` + CONNECTED 约束 job 入队；恢复网络 WorkManager 委托服务补传 `points=1 records=10` |
+| 重启全链路 | ✓ `LOCKED_BOOT received; enabled=true` → `BOOT_COMPLETED: starting tracker` → `service created (id=a-…)` → 上报恢复 |
+| 单测 | Kotlin 41 例（新增 Adaptive 12 / L 日志 6 / AppConfigV2 4）+ Go 12 例（merge 幂等/ts 冲突/日志限流/协议分流响应形态）全绿 |
 
 ### 设备 ID 对照（重装应用会重新生成 ID）
 

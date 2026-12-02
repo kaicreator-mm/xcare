@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -16,6 +20,8 @@ import android.os.IBinder
 import android.os.PowerManager
 import com.kaicreator.location.R
 import com.kaicreator.location.contract.HostApi
+import com.kaicreator.location.core.Adaptive
+import com.kaicreator.location.core.AdaptiveSnapshot
 import com.kaicreator.location.core.AppConfig
 import com.kaicreator.location.core.AppUpdate
 import com.kaicreator.location.core.Fmt
@@ -23,10 +29,13 @@ import com.kaicreator.location.core.L
 import com.kaicreator.location.core.Net
 import com.kaicreator.location.core.Perms
 import com.kaicreator.location.core.Plan
+import com.kaicreator.location.core.PowerSnap
+import com.kaicreator.location.core.PowerTier
 import com.kaicreator.location.core.Prefs
 import com.kaicreator.location.core.Scheduler
 import com.kaicreator.location.core.Uploader
 import com.kaicreator.location.core.UploadResult
+import com.kaicreator.location.work.Schedule
 import com.kaicreator.location.data.Db
 import com.kaicreator.location.data.StoredRecord
 import com.kaicreator.location.data.LocationPoint
@@ -60,9 +69,14 @@ class TrackerService : Service() {
     private val notifLock = Any()
     private var stopping = false
     private var isForeground = false
+    private var motionProbeOn = false
+    private var stepSensorManager: SensorManager? = null
+    private var mainHandler: android.os.Handler? = null
+    private var lastStepTickAt = 0L
 
     override fun onCreate() {
         super.onCreate()
+        L.attach(filesDir)
         prefs = Prefs.get(this)
         db = Db.get(this)
         pluginManager = PluginManager(this, prefs)
@@ -76,7 +90,8 @@ class TrackerService : Service() {
             }
         }
         registerNetworkCallback()
-        L.i("service created")
+        Schedule.syncFloor(this, prefs.trackingEnabled)
+        L.i("service created (id=${prefs.deviceId()})")
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -99,11 +114,13 @@ class TrackerService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        L.d("onStartCommand action=${intent?.action}")
+        L.i("onStart action=${intent?.action ?: "sticky-restart"}")
         when (intent?.action) {
             ACTION_STOP -> worker.execute {
                 prefs.trackingEnabled = false
                 Scheduler.cancel(this)
+                Schedule.cancelAll(this)
+                setMotionProbe(false)
                 L.i("tracking disabled by user")
                 stopSelf()
             }
@@ -143,6 +160,7 @@ class TrackerService : Service() {
         }
         netCallback = null
         releaseWakeLock()
+        setMotionProbe(false)
         worker.shutdown()
         L.i("service destroyed")
         super.onDestroy()
@@ -173,8 +191,15 @@ class TrackerService : Service() {
 
     /** 是否到了某个插件该采一次的时候。定位以 [tickStart] 为周期起点,避免服务被重复拉起时密集采样。 */
     private fun isDue(name: String, cfg: AppConfig, now: Long): Boolean =
-        if (name == LOCATION) Plan.shouldTick(prefs.lastTickAt, cfg.recordIntervalSec, now)
+        if (name == LOCATION) Plan.shouldTick(prefs.lastTickAt, effectiveIntervalSec(cfg), now)
         else pluginManager.isDue(name, cfg, now)
+
+    /** 当前模式的有效定位采集间隔(秒):高频=服务器 intervals.moving;静止=idleIntervalMin;自适应关闭回落全局记录周期 */
+    private fun effectiveIntervalSec(cfg: AppConfig): Int = when {
+        !cfg.adaptive.enabled -> cfg.recordIntervalSec
+        prefs.highFrequency -> cfg.intervals.moving * 60
+        else -> prefs.idleIntervalMin * 60
+    }
 
     /**
      * 让到期的插件各采一次并落库。[dueOnly]=false 时无视周期全部采一次(手动触发)。
@@ -199,6 +224,7 @@ class TrackerService : Service() {
                     if (records.isNotEmpty()) {
                         prefs.lastRecordAt = System.currentTimeMillis()
                         prefs.lastFixFailAt = 0
+                        updateAdaptive(cfg, records.last())
                     } else {
                         prefs.lastFixFailAt = System.currentTimeMillis()
                     }
@@ -270,10 +296,17 @@ class TrackerService : Service() {
             if (!force && !Plan.uploadDue(db.pendingCount() + db.pendingRecordCount(), prefs.nextAttemptAt, now)) return
             if (!Net.online(this)) {
                 L.d("flush: offline, data stays local")
+                // 有积压就排一个带 CONNECTED 约束的上传 job:即使进程随后被杀,
+                // 联网由 JobScheduler 唤醒 UploadWorker——比只靠进程内网络回调更兜底
+                if (db.pendingCount() + db.pendingRecordCount() > 0) Schedule.scheduleUpload(applicationContext)
                 return
             }
             val cfg = prefs.config
             val uploader = Uploader(prefs.serverUrl, prefs.token)
+            // v2 负载:待归并旧设备 ID + 增量日志(游标只随成功前进)
+            val legacy = prefs.legacyDeviceIds()
+            val (logEntries, logMaxSeq) = if (cfg.logLevel == AppConfig.LOG_OFF) emptyList<L.Entry>() to prefs.logCursor
+            else L.readSince(prefs.logCursor, LOG_BUDGET_BYTES, cfg.logLevel)
             acquireWakeLock(WAKE_UPLOAD_MS)
             try {
                 var rounds = 0
@@ -284,9 +317,15 @@ class TrackerService : Service() {
                     // 老版本服务器不认识插件记录:本轮不再重发,留在本地等服务器升级
                     val records = if (recordsSupported == false) emptyList() else db.pendingRecords(BATCH_SIZE)
                     if (points.isEmpty() && records.isEmpty() && !(force && rounds == 1)) break
-                    when (val res = uploader.report(prefs.deviceId(), deviceName(), points, records, cfg, diagnostics())) {
+                    val logsJson = if (rounds == 1 && logEntries.isNotEmpty()) L.toJsonArray(logEntries) else null
+                    when (val res = uploader.report(
+                        prefs.deviceId(), deviceName(), points, records, cfg, diagnostics(),
+                        if (rounds == 1) legacy else emptyList(), logsJson,
+                    )) {
                         is UploadResult.Failure -> {
                             recordFailure(res.message)
+                            // 交给 WorkManager 的 CONNECTED 约束通道:联网自动重试,不再依赖下一次 tick
+                            Schedule.scheduleUpload(applicationContext)
                             return
                         }
                         is UploadResult.Success -> {
@@ -298,6 +337,16 @@ class TrackerService : Service() {
                             prefs.failCount = 0
                             prefs.lastUploadOkAt = doneAt
                             prefs.lastError = null
+                            Schedule.uploadDone(applicationContext)
+                            // 服务器确认收到才推进游标(v1 服务器无这些字段,自然跳过)
+                            if (logsJson != null && logMaxSeq > prefs.logCursor) {
+                                prefs.logCursor = logMaxSeq
+                                L.i("logs shipped: ${logEntries.size} (cursor -> $logMaxSeq)")
+                            }
+                            if (res.mergedDevices.isNotEmpty()) {
+                                prefs.ackMergedDevices(res.mergedDevices)
+                                L.i("legacy devices merged on server: ${res.mergedDevices}")
+                            }
                             L.i("upload ok: points=${points.size} records=${records.size}" +
                                 if (records.isNotEmpty() && !res.recordsAccepted) " (server did not accept plugin records; kept local)" else "")
                             if (!handled) {
@@ -315,6 +364,7 @@ class TrackerService : Service() {
             }
         } catch (e: Exception) {
             recordFailure(e.toString())
+            Schedule.scheduleUpload(applicationContext)
             L.w("flush error", e)
         } finally {
             updateNotification()
@@ -339,6 +389,7 @@ class TrackerService : Service() {
 
     /** 随上报带上的设备诊断:设备不正常时服务器上就能看出原因,不用去读手机上的状态页 */
     private fun diagnostics(): JSONObject? = try {
+        val power = PowerSnap.read(this)
         JSONObject().apply {
             put("bgLoc", Perms.hasBackgroundLocation(this@TrackerService))
             put("battExempt", Perms.ignoringBatteryOptimizations(this@TrackerService))
@@ -352,6 +403,14 @@ class TrackerService : Service() {
             put("pendingPoints", db.pendingCount())
             put("pendingRecords", db.pendingRecordCount())
             put("plugins", if (pluginManager.isInitialized) pluginManager.diagnostics() else JSONArray())
+            // 0.3.0(v2):电量与调度形态
+            put("batteryPct", power.pct)
+            put("charging", power.charging)
+            put("powerSave", power.powerSave)
+            put("tier", if (PowerSnap.tier(power) == PowerTier.LOW) "low" else "normal")
+            put("highFreq", prefs.highFrequency)
+            put("idleDueAt", prefs.idleDueAt)
+            put("logsPending", L.readSince(prefs.logCursor, Int.MAX_VALUE, prefs.config.logLevel).first.size)
         }
     } catch (e: JSONException) {
         null
@@ -363,9 +422,109 @@ class TrackerService : Service() {
         if (n > 0) L.i("purged $n uploaded records")
     }
 
+    /**
+     * 用最新定位跑一遍状态机,落库新状态与周期(0.3.0:自适应从插件收回宿主)。
+     * 参数全部来自服务器配置(AppConfig 已钳制);决策与电量档写进持久日志,事故可回查。
+     */
+    private fun updateAdaptive(cfg: AppConfig, newest: PluginRecord) {
+        if (!cfg.adaptive.enabled) {
+            prefs.highFrequency = false
+            prefs.idleIntervalMin = (cfg.recordIntervalSec / 60).coerceAtLeast(1)
+            return
+        }
+        val fix = try {
+            val d = JSONObject(newest.data)
+            Triple(d.getDouble("lat"), d.getDouble("lon"), if (d.isNull("acc")) null else d.optDouble("acc"))
+        } catch (e: JSONException) {
+            L.w("adaptive: cannot parse location record", e)
+            return
+        }
+        val prev = if (prefs.lastFixLat == 0.0 && prefs.lastFixLon == 0.0) null
+        else AdaptiveSnapshot(prefs.lastFixLat, prefs.lastFixLon, prefs.lastFixAcc, prefs.stationaryCount, prefs.highFrequency)
+        val snap = PowerSnap.read(this)
+        val decision = Adaptive.decide(
+            prev, fix.first, fix.second, fix.third,
+            PowerSnap.hourOfDay(), cfg.adaptive, cfg.intervals, cfg.fixedLocations, PowerSnap.tier(snap),
+        )
+        decision.snapshot?.let {
+            prefs.lastFixLat = it.lat
+            prefs.lastFixLon = it.lon
+            prefs.lastFixAcc = it.acc
+            prefs.lastFixTs = newest.ts
+            prefs.stationaryCount = it.stationaryCount
+            prefs.highFrequency = it.highFrequency
+        }
+        if (decision.snapshot?.highFrequency != true) prefs.idleIntervalMin = decision.intervalMin
+        L.i("adaptive: ${decision.reason} interval=${decision.intervalMin}min batt=${snap.pct}%${if (snap.charging) "/chg" else ""}${if (snap.low) "/LOW" else ""}")
+    }
+
+    /**
+     * 排下一次采集:
+     * - 高频(移动):每分钟级精确闹钟(Plan 对齐),这是 AlarmManager 的唯一用途;
+     * - 静止/低频:不挂精确闹钟,记 idleDueAt 交给 15 分钟 WorkManager 地板到点点火;
+     *   低电档再打开计步探针保证"移动优先"。
+     */
     private fun scheduleNext() {
         if (!prefs.trackingEnabled) return
-        Scheduler.scheduleAt(this, Plan.nextTickAt(prefs.lastTickAt, prefs.config.recordIntervalSec, System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        val cfg = prefs.config
+        if (cfg.adaptive.enabled && !prefs.highFrequency) {
+            Scheduler.cancel(this)
+            prefs.idleDueAt = Plan.nextTickAt(prefs.lastTickAt, prefs.idleIntervalMin * 60, now)
+            val low = PowerSnap.read(this).low
+            setMotionProbe(low)
+            L.d("idle scheduled: due in ${(prefs.idleDueAt - now) / 1000}s probe=$low")
+        } else {
+            prefs.idleDueAt = 0
+            setMotionProbe(false)
+            val intervalSec = effectiveIntervalSec(cfg)
+            Scheduler.scheduleAt(this, Plan.nextTickAt(prefs.lastTickAt, intervalSec, now))
+        }
+    }
+
+    /**
+     * 低电静止期的移动探针:系统计步探测器(TYPE_STEP_DETECTOR,硬件协处理,静止时零事件,
+     * 不需要 Google Play Services,无 GMS 的 HONOR/新小米同样可用)。
+     * 检到步伐 → 限频后直接排一次 tick(GPS 确认真在移动则进高频;误触发由状态机维持静止)。
+     */
+    private fun setMotionProbe(on: Boolean) {
+        if (on == motionProbeOn) return
+        try {
+            if (on) {
+                val sm = getSystemService(SensorManager::class.java) ?: return
+                val sensor = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+                if (sensor == null) {
+                    L.i("motion probe unavailable: no step detector sensor")
+                    return
+                }
+                // 低功率档 + 大上报延迟,由系统批量合并唤醒;进程死则监听自然消失
+                sm.registerListener(stepListener, sensor, SensorManager.SENSOR_DELAY_NORMAL, MOTION_PROBE_MAX_LATENCY_US, probeHandler())
+                stepSensorManager = sm
+            } else {
+                stepSensorManager?.unregisterListener(stepListener)
+                stepSensorManager = null
+            }
+            motionProbeOn = on
+        } catch (e: Exception) {
+            L.w("motion probe ${if (on) "on" else "off"} failed", e)
+        }
+    }
+
+    private fun probeHandler(): android.os.Handler =
+        mainHandler ?: android.os.Handler(android.os.Looper.getMainLooper()).also { mainHandler = it }
+
+    private val stepListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            val now = System.currentTimeMillis()
+            if (now - lastStepTickAt < STEP_TICK_MIN_INTERVAL_MS) return
+            if (!prefs.highFrequency) {
+                lastStepTickAt = now
+                L.i("motion probe: steps detected -> tick now")
+                worker.execute { tick() }
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
     }
 
     private fun finishIfIdle() {
@@ -507,6 +666,9 @@ class TrackerService : Service() {
         private const val WAKE_MARGIN_MS = 120_000L
         private const val WAKE_UPLOAD_MS = 180_000L
         private const val RETRY_NOT_ELIGIBLE_MS = 30 * 60_000L
+        private const val MOTION_PROBE_MAX_LATENCY_US = 10_000_000       // 计步事件允许系统合并 10s 再送
+        private const val STEP_TICK_MIN_INTERVAL_MS = 5 * 60_000L        // 探针触发 tick 的限频,防步数风暴
+        private const val LOG_BUDGET_BYTES = 36_000   // 单次上报带的日志上限(服务端还会二次限流)
 
         /** 进程内标志:服务实例是否存活(UI 自愈用) */
         @Volatile

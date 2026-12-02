@@ -24,6 +24,8 @@ internal sealed interface UploadResult {
         val recordsAccepted: Boolean,
         val app: UpdateInfo?,
         val plugins: List<RemotePlugin>,
+        /** 服务器确认已完成归并的旧设备 ID(v2) */
+        val mergedDevices: List<String> = emptyList(),
     ) : UploadResult
 
     data class Failure(val message: String) : UploadResult
@@ -46,9 +48,11 @@ internal class Uploader(private val url: String, private val token: String) {
         records: List<StoredRecord>,
         cfg: AppConfig,
         diag: JSONObject?,
+        legacyDeviceIds: List<String> = emptyList(),
+        logsJson: JSONArray? = null,
     ): UploadResult {
         return try {
-            val jsonStr = buildBody(deviceId, deviceName, points, records, cfg, diag).toString()
+            val jsonStr = buildBody(deviceId, deviceName, points, records, cfg, diag, legacyDeviceIds, logsJson).toString()
             L.i("UPLOAD_JSON: " + jsonStr.take(500))
             val body = jsonStr.toByteArray(Charsets.UTF_8)
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -82,8 +86,12 @@ internal class Uploader(private val url: String, private val token: String) {
         records: List<StoredRecord>,
         cfg: AppConfig,
         diag: JSONObject?,
+        legacyDeviceIds: List<String>,
+        logsJson: JSONArray?,
     ): JSONObject = JSONObject().apply {
         put("v", BuildConfig.PROTOCOL_VERSION)
+        if (legacyDeviceIds.isNotEmpty()) put("legacyDeviceIds", JSONArray(legacyDeviceIds))
+        logsJson?.let { if (it.length() > 0) put("logs", it) }
         put("deviceId", deviceId)
         put("deviceName", deviceName)
         put("appVersion", BuildConfig.VERSION_NAME)
@@ -142,6 +150,9 @@ internal class Uploader(private val url: String, private val token: String) {
         if (!obj.optBoolean("ok", true)) {
             return UploadResult.Failure(obj.optJSONObject("error")?.optString("message") ?: "服务器拒绝")
         }
+        val merged = obj.optJSONArray("mergedDevices")?.let { arr ->
+            (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+        } ?: emptyList()
         return UploadResult.Success(
             accepted = obj.optInt("accepted", sent),
             rejected = obj.optInt("rejected", 0),
@@ -149,6 +160,7 @@ internal class Uploader(private val url: String, private val token: String) {
             recordsAccepted = obj.has("recordsAccepted"),
             app = UpdateInfo.fromJson(obj.optJSONObject("app")),
             plugins = RemotePlugin.parseAll(obj.optJSONArray("plugins")),
+            mergedDevices = merged,
         )
     }
 

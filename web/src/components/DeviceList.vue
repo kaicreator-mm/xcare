@@ -27,6 +27,7 @@
           <td>
             <button @click="viewDevice(d)">查看</button>
             <button @click="configDevice(d)">配置</button>
+            <button @click="$emit('view-logs', d.device_id)">日志</button>
           </td>
         </tr>
       </tbody>
@@ -39,6 +40,7 @@ import { ref, onMounted } from 'vue'
 import api from '../api'
 
 const devices = ref([])
+defineEmits(['view-logs'])
 
 onMounted(async () => {
   await loadDevices()

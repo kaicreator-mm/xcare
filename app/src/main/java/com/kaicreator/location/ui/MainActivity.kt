@@ -95,6 +95,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        L.attach(filesDir)
         prefs = Prefs.get(this)
         db = Db.get(this)
 
@@ -300,6 +301,7 @@ class MainActivity : Activity() {
     private fun enableTracking() {
         prefs.trackingEnabled = true
         TrackerService.start(this, TrackerService.ACTION_START)
+        com.kaicreator.location.work.Schedule.syncFloor(this, true)
         // 先说明要做哪几步,再逐个弹系统界面;都已就绪则什么都不弹
         if (setupPending()) {
             AlertDialog.Builder(this)
@@ -333,6 +335,7 @@ class MainActivity : Activity() {
     private fun disableTracking() {
         prefs.trackingEnabled = false
         Scheduler.cancel(this)
+        com.kaicreator.location.work.Schedule.cancelAll(this)
         stopService(Intent(this, TrackerService::class.java))
         toast(R.string.toast_disabled)
     }

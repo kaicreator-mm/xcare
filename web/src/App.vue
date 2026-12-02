@@ -10,13 +10,15 @@
       <button :class="{ active: currentTab === 'devices' }" @click="currentTab = 'devices'">设备</button>
       <button :class="{ active: currentTab === 'plugins' }" @click="currentTab = 'plugins'">插件配置</button>
       <button :class="{ active: currentTab === 'health' }" @click="currentTab = 'health'">健康监控</button>
+      <button :class="{ active: currentTab === 'logs' }" @click="currentTab = 'logs'">日志</button>
     </nav>
 
     <main class="main">
       <DeviceMap v-if="currentTab === 'map'" />
-      <DeviceList v-else-if="currentTab === 'devices'" />
+      <DeviceList v-else-if="currentTab === 'devices'" @view-logs="openLogs" />
       <PluginConfig v-else-if="currentTab === 'plugins'" />
-      <DeviceHealth v-else-if="currentTab === 'health'" />
+      <DeviceHealth v-else-if="currentTab === 'health'" @view-logs="openLogs" />
+      <DeviceLogs v-else-if="currentTab === 'logs'" :initial-device="logsDevice" />
     </main>
   </div>
 </template>
@@ -27,8 +29,15 @@ import DeviceMap from './components/DeviceMap.vue'
 import DeviceList from './components/DeviceList.vue'
 import PluginConfig from './components/PluginConfig.vue'
 import DeviceHealth from './components/DeviceHealth.vue'
+import DeviceLogs from './components/DeviceLogs.vue'
 
 const currentTab = ref('map')
+const logsDevice = ref('')
+
+function openLogs(deviceId) {
+  logsDevice.value = deviceId || ''
+  currentTab.value = 'logs'
+}
 </script>
 
 <style scoped>

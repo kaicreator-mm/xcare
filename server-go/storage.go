@@ -14,8 +14,26 @@ import (
 
 // Store SQLite 存储层。单连接 + 互斥锁：上报量很小，简单比吞吐重要。
 type Store struct {
-	db        *sql.DB
-	lastPrune time.Time
+	db           *sql.DB
+	lastPrune    time.Time
+	lastLogPrune time.Time
+}
+
+// LogLine 客户端上报的一条应用日志(seq 客户端单调,主键去重幂等)
+type LogLine struct {
+	Seq   int64  `json:"seq"`
+	TS    int64  `json:"ts"`
+	Level string `json:"level"`
+	Msg   string `json:"msg"`
+}
+
+// LogEntry 查询返回的日志行
+type LogEntry struct {
+	Seq   int64  `json:"seq"`
+	TS    int64  `json:"ts"`
+	Level string `json:"level"`
+	Msg   string `json:"msg"`
+	RecvTS int64  `json:"recv_ts"`
 }
 
 // Device 设备档案
@@ -85,6 +103,21 @@ CREATE TABLE IF NOT EXISTS devices(
     android_sdk INTEGER,
     diag TEXT
 );
+CREATE TABLE IF NOT EXISTS device_alias(
+    old_device_id TEXT PRIMARY KEY,
+    new_device_id TEXT NOT NULL,
+    merged_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app_logs(
+    device_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    level TEXT NOT NULL,
+    msg TEXT NOT NULL,
+    recv_ts INTEGER NOT NULL,
+    PRIMARY KEY(device_id, seq)
+);
+CREATE INDEX IF NOT EXISTS app_logs_recv ON app_logs(recv_ts);
 `
 
 // NewStore 创建存储层
@@ -294,6 +327,251 @@ func (s *Store) PruneIfDue(retentionDays int, now int64) {
 	}
 	if n, _ := result.RowsAffected(); n > 0 {
 		log.Printf("pruned %d points older than %d days", n, retentionDays)
+	}
+}
+
+// MergeDevice 把旧设备 ID(如重装前的随机 UUID)的历史数据一次性归并到新的稳定 ID。
+// 幂等:device_alias 命中直接跳过;ts 冲突由 UPDATE OR IGNORE+DELETE 残留处理。
+// 返回实际发生归并的旧 ID 列表(无历史数据的旧 ID 不返回,客户端游标同样会清)。
+func (s *Store) MergeDevice(newID string, legacyIDs []string, now int64) ([]string, error) {
+	merged := []string{}
+	for _, old := range legacyIDs {
+		if old == "" || old == newID {
+			continue
+		}
+		var mapped string
+		err := s.db.QueryRow("SELECT new_device_id FROM device_alias WHERE old_device_id=?", old).Scan(&mapped)
+		if err == nil {
+			continue // 已归并过,幂等跳过
+		} else if err != sql.ErrNoRows {
+			return merged, err
+		}
+
+		tx, err := s.db.Begin()
+		if err != nil {
+			return merged, err
+		}
+		hadData := false
+		var cnt int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM points WHERE device_id=?", old).Scan(&cnt); err != nil {
+			tx.Rollback()
+			return merged, err
+		}
+		if cnt > 0 {
+			hadData = true
+			// ts 重复的点新行已有 → OR IGNORE 跳过,残留统一删除
+			if _, err := tx.Exec("UPDATE OR IGNORE points SET device_id=? WHERE device_id=?", newID, old); err != nil {
+				tx.Rollback()
+				return merged, err
+			}
+			if _, err := tx.Exec("DELETE FROM points WHERE device_id=?", old); err != nil {
+				tx.Rollback()
+				return merged, err
+			}
+		}
+
+		// devices 行归并:新行不存在则整行改名(身份延续);存在则聚合字段后删旧行
+		var (
+			oName, oAppVer, oDiag sql.NullString
+			oFirst, oLast, oLastTS, oCount sql.NullInt64
+			oSDK                     sql.NullInt64
+			hasOld                   = true
+		)
+		err = tx.QueryRow(`SELECT name,app_version,first_seen,last_seen,last_ts,point_count,android_sdk,COALESCE(diag,'')
+			FROM devices WHERE device_id=?`, old).
+			Scan(&oName, &oAppVer, &oFirst, &oLast, &oLastTS, &oCount, &oSDK, &oDiag)
+		if err == sql.ErrNoRows {
+			hasOld = false
+		} else if err != nil {
+			tx.Rollback()
+			return merged, err
+		}
+		if hasOld {
+			var (
+				nFirst, nLast, nLastTS sql.NullInt64
+				nName, nAppVer, nDiag  sql.NullString
+				nSDK                   sql.NullInt64
+				hasNew                 = true
+			)
+			err = tx.QueryRow(`SELECT name,app_version,first_seen,last_seen,last_ts,COALESCE(diag,''),android_sdk
+				FROM devices WHERE device_id=?`, newID).
+				Scan(&nName, &nAppVer, &nFirst, &nLast, &nLastTS, &nDiag, &nSDK)
+			if err == sql.ErrNoRows {
+				hasNew = false
+			} else if err != nil {
+				tx.Rollback()
+				return merged, err
+			}
+			if !hasNew {
+				if _, err := tx.Exec("UPDATE devices SET device_id=? WHERE device_id=?", newID, old); err != nil {
+					tx.Rollback()
+					return merged, err
+				}
+			} else {
+				first := oFirst.Int64
+				if nFirst.Valid && nFirst.Int64 < first {
+					first = nFirst.Int64
+				}
+				last := oLast.Int64
+				if nLast.Valid && nLast.Int64 > last {
+					last = nLast.Int64
+				}
+				lastTS := oLastTS.Int64
+				if nLastTS.Valid && nLastTS.Int64 > lastTS {
+					lastTS = nLastTS.Int64
+				}
+				mergeStr := func(n, o sql.NullString) string {
+					if n.Valid && n.String != "" {
+						return n.String
+					}
+					if o.Valid {
+						return o.String
+					}
+					return ""
+				}
+				sdk := interface{}(nil)
+				if nSDK.Valid {
+					sdk = nSDK.Int64
+				} else if oSDK.Valid {
+					sdk = oSDK.Int64
+				}
+				diag := mergeStr(nDiag, oDiag)
+				if diag == "" {
+					diag = "{}"
+				}
+				if _, err := tx.Exec(`UPDATE devices SET name=?,app_version=?,first_seen=?,last_seen=?,last_ts=?,android_sdk=?,diag=?
+					WHERE device_id=?`,
+					mergeStr(nName, oName), mergeStr(nAppVer, oAppVer), first, last, lastTS, sdk, diag, newID); err != nil {
+					tx.Rollback()
+					return merged, err
+				}
+				if _, err := tx.Exec("DELETE FROM devices WHERE device_id=?", old); err != nil {
+					tx.Rollback()
+					return merged, err
+				}
+			}
+			// point_count 以实际迁移后的行数为准,避免累加误差
+			if _, err := tx.Exec(`UPDATE devices SET point_count=(SELECT COUNT(*) FROM points WHERE points.device_id=devices.device_id) WHERE device_id=?`, newID); err != nil {
+				tx.Rollback()
+				return merged, err
+			}
+			hadData = true
+		}
+
+		if _, err := tx.Exec("INSERT INTO device_alias(old_device_id,new_device_id,merged_at) VALUES(?,?,?)", old, newID, now); err != nil {
+			tx.Rollback()
+			return merged, err
+		}
+		if err := tx.Commit(); err != nil {
+			return merged, err
+		}
+		if hadData {
+			merged = append(merged, old)
+		}
+	}
+	return merged, nil
+}
+
+// InsertLogs 幂等写入设备日志;level 白名单归一,msg 截 600。单次上限 3000 行。
+func (s *Store) InsertLogs(deviceID string, logs []LogLine, now int64) (int, error) {
+	if deviceID == "" || len(logs) == 0 {
+		return 0, nil
+	}
+	if len(logs) > 3000 {
+		logs = logs[len(logs)-3000:]
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n := 0
+	for _, l := range logs {
+		if l.Seq <= 0 || l.Msg == "" {
+			continue
+		}
+		switch l.Level {
+		case "D", "I", "W", "E":
+		default:
+			l.Level = "I"
+		}
+		msg := l.Msg
+		if len(msg) > 600 {
+			msg = msg[:600]
+		}
+		ts := l.TS
+		if ts <= 0 {
+			ts = now
+		}
+		if _, err := tx.Exec("INSERT OR IGNORE INTO app_logs(device_id,seq,ts,level,msg,recv_ts) VALUES(?,?,?,?,?,?)",
+			deviceID, l.Seq, ts, l.Level, msg, now); err != nil {
+			return 0, err
+		}
+		n++
+	}
+	return n, tx.Commit()
+}
+
+// DeviceLogs 查询设备日志:seq 倒序,可选 since/level 过滤,limit 钳 1..2000。
+func (s *Store) DeviceLogs(deviceID string, since int64, level string, limit int) ([]LogEntry, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 500
+	}
+	q := "SELECT seq,ts,level,msg,recv_ts FROM app_logs WHERE device_id=?"
+	args := []interface{}{deviceID}
+	if since > 0 {
+		q += " AND ts>=?"
+		args = append(args, since)
+	}
+	if level == "E" || level == "W" {
+		q += " AND level IN ('E','W')"
+	}
+	q += " ORDER BY seq DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []LogEntry{}
+	for rows.Next() {
+		var e LogEntry
+		if err := rows.Scan(&e.Seq, &e.TS, &e.Level, &e.Msg, &e.RecvTS); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// PruneLogs 每小时最多跑一次:删除 7 天前的日志,并把每设备超出 20000 行的旧行裁掉。
+func (s *Store) PruneLogs(now int64) {
+	if now-s.lastLogPrune.UnixMilli() < 3600000 {
+		return
+	}
+	s.lastLogPrune = time.Now()
+	if _, err := s.db.Exec("DELETE FROM app_logs WHERE recv_ts < ?", now-7*86400000); err != nil {
+		log.Printf("prune logs error: %v", err)
+	}
+	devices, err := s.db.Query("SELECT device_id, COUNT(*) FROM app_logs GROUP BY device_id HAVING COUNT(*) > 20000")
+	if err != nil {
+		log.Printf("prune logs count error: %v", err)
+		return
+	}
+	var over []string
+	for devices.Next() {
+		var id string
+		var c int
+		if err := devices.Scan(&id, &c); err == nil {
+			over = append(over, id)
+		}
+	}
+	devices.Close()
+	for _, id := range over {
+		if _, err := s.db.Exec(`DELETE FROM app_logs WHERE device_id=? AND seq NOT IN (
+			SELECT seq FROM app_logs WHERE device_id=? ORDER BY seq DESC LIMIT 20000)`, id, id); err != nil {
+			log.Printf("prune logs trim error device=%s: %v", id, err)
+		}
 	}
 }
 
