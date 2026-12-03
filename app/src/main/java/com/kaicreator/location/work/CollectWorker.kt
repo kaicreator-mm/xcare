@@ -6,6 +6,8 @@ import androidx.work.WorkerParameters
 import com.kaicreator.location.core.L
 import com.kaicreator.location.core.PowerSnap
 import com.kaicreator.location.core.Prefs
+import com.kaicreator.location.core.ProcessExitDiagnostics
+import com.kaicreator.location.core.SyncCoordinator
 import com.kaicreator.location.core.Scheduler
 import com.kaicreator.location.service.TrackerService
 
@@ -20,15 +22,22 @@ class CollectWorker(context: Context, params: WorkerParameters) : Worker(context
     override fun doWork(): Result {
         L.attach(applicationContext.filesDir)
         val prefs = Prefs.get(applicationContext)
-        if (!prefs.trackingEnabled) {
+        ProcessExitDiagnostics.capture(applicationContext, prefs)
+        if (!prefs.trackingEnabled || prefs.userStopped) {
             Scheduler.cancel(applicationContext)
+            Schedule.cancelAll(applicationContext)
             return Result.success()
         }
         val now = System.currentTimeMillis()
         val snap = PowerSnap.read(applicationContext)
-        L.i("floor: running=${TrackerService.isRunning} high=${prefs.highFrequency} idleDueIn=${(prefs.idleDueAt - now) / 1000}s batt=${snap.pct}%${if (snap.charging) "+chg" else ""}")
+        val pending = SyncCoordinator.hasPending(applicationContext)
+        val uploadDue = pending && now >= prefs.nextAttemptAt
+        val serviceActive = TrackerService.isRunning && TrackerService.isForegroundActive
+        // 独立数据通道只在到期时排队，不为上传启动定位前台服务。
+        if (uploadDue) Schedule.scheduleUpload(applicationContext)
+        L.i("floor: running=$serviceActive high=${prefs.highFrequency} idleDueIn=${(prefs.idleDueAt - now) / 1000}s pending=$pending batt=${snap.pct}%${if (snap.charging) "+chg" else ""}")
 
-        if (!TrackerService.isRunning) {
+        if (!serviceActive) {
             if (!TrackerService.start(applicationContext, TrackerService.ACTION_START)) {
                 L.w("floor: service start rejected, alarm fallback in 60s")
                 Scheduler.scheduleAt(applicationContext, now + 60_000L)
@@ -36,11 +45,8 @@ class CollectWorker(context: Context, params: WorkerParameters) : Worker(context
             return Result.success()
         }
         val due = !prefs.highFrequency && prefs.idleDueAt in 1..now
-        // 上传到期但处于静止地板模式:tick 没到、闹钟已撤——由这里补一次点火,
-        // 否则积压数据要等下一个采集到期才送出(生产档 idle 120min × upload 60min 最坏拖 2 小时)
-        val db = com.kaicreator.location.data.Db.get(applicationContext)
-        val uploadDue = db.pendingCount() + db.pendingRecordCount() > 0 && now >= prefs.nextAttemptAt
-        if (due || uploadDue || snap.charging) {
+        // 采集到期或充电恢复时触发采集服务；上传由独立 CONNECTED Worker 负责。
+        if (due || snap.charging) {
             L.i("floor trigger: collectDue=$due uploadDue=$uploadDue charging=${snap.charging}")
             TrackerService.start(applicationContext, TrackerService.ACTION_TICK)
         }

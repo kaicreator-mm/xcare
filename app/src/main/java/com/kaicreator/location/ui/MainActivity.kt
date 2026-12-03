@@ -22,6 +22,9 @@ import com.kaicreator.location.core.AppUpdate
 import com.kaicreator.location.core.Fmt
 import com.kaicreator.location.core.L
 import com.kaicreator.location.core.Perms
+import com.kaicreator.location.core.ProcessExitDiagnostics
+import com.kaicreator.location.core.RuntimeDiagnostics
+import com.kaicreator.location.core.RuntimeStatus
 import com.kaicreator.location.core.PluginState
 import com.kaicreator.location.core.Prefs
 import com.kaicreator.location.core.Scheduler
@@ -41,6 +44,9 @@ class MainActivity : Activity() {
     private data class Snap(
         val enabled: Boolean,
         val running: Boolean,
+        val runtimeStatus: RuntimeStatus,
+        val lastExitReason: String?,
+        val lastStartFailure: String?,
         val hasLocation: Boolean,
         val hasBackgroundLocation: Boolean,
         val hasNotif: Boolean,
@@ -98,6 +104,7 @@ class MainActivity : Activity() {
         L.attach(filesDir)
         prefs = Prefs.get(this)
         db = Db.get(this)
+        ProcessExitDiagnostics.capture(this, prefs)
 
         statusView = findViewById(R.id.status)
         recentView = findViewById(R.id.recent)
@@ -124,7 +131,8 @@ class MainActivity : Activity() {
             else TrackerService.start(this, TrackerService.ACTION_SAMPLE_NOW)
         }
         btnUploadNow.setOnClickListener {
-            if (Perms.hasLocation(this)) TrackerService.start(this, TrackerService.ACTION_UPLOAD_NOW)
+            if (!prefs.trackingEnabled || prefs.userStopped) toast(R.string.toast_need_enable)
+            else if (Perms.hasLocation(this)) TrackerService.start(this, TrackerService.ACTION_UPLOAD_NOW)
             else toast(R.string.toast_need_location)
         }
         btnNotif.setOnClickListener {
@@ -145,10 +153,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         isResumed = true
-        // 回到前台时自愈:已开启采集但服务没在跑(被厂商清理等)就再拉起来
-        if (prefs.trackingEnabled && Perms.hasLocation(this) && !TrackerService.isRunning) {
-            TrackerService.start(this, TrackerService.ACTION_START)
-        }
+        // Merely reopening the UI does not authorize restarting collection.
         // 从“更新已就绪”的通知点进来:直接进入安装
         if (intent.getBooleanExtra(AppUpdate.EXTRA_INSTALL_UPDATE, false)) {
             intent.removeExtra(AppUpdate.EXTRA_INSTALL_UPDATE)
@@ -199,7 +204,10 @@ class MainActivity : Activity() {
         val pending = prefs.pendingUpdate
         return Snap(
             enabled = prefs.trackingEnabled,
-            running = TrackerService.isRunning,
+            running = TrackerService.isRunning && TrackerService.isForegroundActive,
+            runtimeStatus = RuntimeDiagnostics.status(this, prefs),
+            lastExitReason = prefs.lastExitReason,
+            lastStartFailure = prefs.lastStartFailure,
             hasLocation = Perms.hasLocation(this),
             hasBackgroundLocation = Perms.hasBackgroundLocation(this),
             hasNotif = Perms.hasNotifications(this),
@@ -225,7 +233,10 @@ class MainActivity : Activity() {
 
     private fun render(s: Snap) {
         val sb = StringBuilder()
-        sb.append(getString(if (s.running) R.string.status_service_on else R.string.status_service_off)).append('\n')
+        sb.append(getString(if (s.running) R.string.status_service_on else R.string.status_service_off))
+            .append(" · 运行状态：").append(s.runtimeStatus.label).append('\n')
+        s.lastStartFailure?.let { sb.append("最近启动失败：").append(it).append('\n') }
+        s.lastExitReason?.let { sb.append("最近进程退出原因：").append(it).append('\n') }
         sb.append(getString(R.string.status_version, BuildConfig.VERSION_NAME)).append('\n')
         sb.append("设备 ID：").append(deviceId).append('\n')
         sb.append("上报地址：").append(s.serverUrl).append('\n')
@@ -333,6 +344,7 @@ class MainActivity : Activity() {
     }
 
     private fun disableTracking() {
+        prefs.userStopped = true
         prefs.trackingEnabled = false
         Scheduler.cancel(this)
         com.kaicreator.location.work.Schedule.cancelAll(this)
@@ -401,8 +413,7 @@ class MainActivity : Activity() {
         prefs.serverUrl = url
         prefs.token = editToken.text.toString()
         toast(R.string.toast_saved)
-        // 立刻发一次上报(没有积压就发空上报):验证新地址/令牌,并拉取服务器配置
-        if (Perms.hasLocation(this)) TrackerService.start(this, TrackerService.ACTION_UPLOAD_NOW)
+        // Saving settings does not authorize transmission of stored records.
     }
 
     private fun toast(resId: Int) = Toast.makeText(this, resId, Toast.LENGTH_SHORT).show()

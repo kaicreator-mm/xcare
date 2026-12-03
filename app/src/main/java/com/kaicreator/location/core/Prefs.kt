@@ -15,6 +15,11 @@ import org.json.JSONArray
  */
 class Prefs private constructor(private val db: Db, private val context: Context) {
 
+    init {
+        // 迁移并清除旧版写入 Device Protected Storage 的凭据；解锁前只需要 trackingEnabled。
+        BootStore.clearLegacyMirroredData(context)
+    }
+
     companion object {
         @Volatile
         private var instance: Prefs? = null
@@ -29,6 +34,15 @@ class Prefs private constructor(private val db: Db, private val context: Context
         private const val K_TOKEN = "token"
         private const val K_CONFIG = "config"
         private const val K_ENABLED = "enabled"
+        private const val K_USER_STOPPED = "user_stopped"
+        private const val K_LAST_SERVICE_START = "last_service_start_at"
+        private const val K_LAST_SERVICE_HEARTBEAT = "last_service_heartbeat_at"
+        private const val K_LAST_START_FAILURE = "last_start_failure"
+        private const val K_LAST_EXIT_AT = "last_exit_at"
+        private const val K_LAST_EXIT_REASON = "last_exit_reason"
+        private const val K_LAST_EXIT_DESCRIPTION = "last_exit_description"
+        private const val K_LAST_EXIT_IMPORTANCE = "last_exit_importance"
+        private const val K_LAST_EXIT_STATUS = "last_exit_status"
         private const val K_LAST_TICK = "last_tick_at"
         private const val K_LAST_RECORD = "last_record_at"
         private const val K_LAST_FIX_FAIL = "last_fix_fail_at"
@@ -80,8 +94,7 @@ class Prefs private constructor(private val db: Db, private val context: Context
         if (stored == null) {
             val id = stable ?: ("r-" + UUID.randomUUID())
             db.putMeta(K_DEVICE_ID, id)
-            BootStore.put(context, BootStore.KEY_DEVICE_ID, id)
-            L.i("device id assigned: $id (source=${if (stable != null) "android_id" else "random"})")
+            L.i("device id assigned (source=${if (stable != null) "android_id" else "random"})")
             return id
         }
         if (stable != null && stored != stable) {
@@ -90,8 +103,7 @@ class Prefs private constructor(private val db: Db, private val context: Context
             if (stored !in legacy) legacy += stored
             db.putMeta(K_LEGACY_IDS, JSONArray(legacy).toString())
             db.putMeta(K_DEVICE_ID, stable)
-            BootStore.put(context, BootStore.KEY_DEVICE_ID, stable)
-            L.i("device id migrated: $stored -> $stable (legacy registered)")
+            L.i("device id migrated (legacy registered)")
             return stable
         }
         return stored
@@ -118,14 +130,12 @@ class Prefs private constructor(private val db: Db, private val context: Context
         get() = db.getMeta(K_SERVER_URL)?.takeIf { it.isNotBlank() } ?: BuildConfig.DEFAULT_SERVER_URL
         set(value) {
             db.putMeta(K_SERVER_URL, value.trim())
-            BootStore.put(context, BootStore.KEY_SERVER_URL, value.trim())
         }
 
     var token: String
         get() = db.getMeta(K_TOKEN) ?: BuildConfig.DEFAULT_INGEST_TOKEN
         set(value) {
             db.putMeta(K_TOKEN, value.trim())
-            BootStore.put(context, BootStore.KEY_TOKEN, value.trim())
         }
 
     var config: AppConfig
@@ -137,8 +147,46 @@ class Prefs private constructor(private val db: Db, private val context: Context
         get() = db.getMeta(K_ENABLED) == "1"
         set(value) {
             db.putMeta(K_ENABLED, if (value) "1" else "0")
+            if (value) db.putMeta(K_USER_STOPPED, "0")
             BootStore.put(context, BootStore.KEY_ENABLED, if (value) "1" else "0")
         }
+
+    /** 用户主动关闭采集；与系统回收/崩溃区分。 */
+    var userStopped: Boolean
+        get() = db.getMeta(K_USER_STOPPED) == "1"
+        set(value) = db.putMeta(K_USER_STOPPED, if (value) "1" else "0")
+
+    var lastServiceStartAt: Long
+        get() = long(K_LAST_SERVICE_START)
+        set(value) = db.putMeta(K_LAST_SERVICE_START, value.toString())
+
+    var lastServiceHeartbeatAt: Long
+        get() = long(K_LAST_SERVICE_HEARTBEAT)
+        set(value) = db.putMeta(K_LAST_SERVICE_HEARTBEAT, value.toString())
+
+    var lastStartFailure: String?
+        get() = db.getMeta(K_LAST_START_FAILURE)
+        set(value) = db.putMeta(K_LAST_START_FAILURE, value?.take(160))
+
+    var lastExitAt: Long
+        get() = long(K_LAST_EXIT_AT)
+        set(value) = db.putMeta(K_LAST_EXIT_AT, value.toString())
+
+    var lastExitReason: String?
+        get() = db.getMeta(K_LAST_EXIT_REASON)
+        set(value) = db.putMeta(K_LAST_EXIT_REASON, value?.take(64))
+
+    var lastExitDescription: String?
+        get() = db.getMeta(K_LAST_EXIT_DESCRIPTION)
+        set(value) = db.putMeta(K_LAST_EXIT_DESCRIPTION, value?.take(180))
+
+    var lastExitImportance: Int
+        get() = db.getMeta(K_LAST_EXIT_IMPORTANCE)?.toIntOrNull() ?: 0
+        set(value) = db.putMeta(K_LAST_EXIT_IMPORTANCE, value.toString())
+
+    var lastExitStatus: Int
+        get() = db.getMeta(K_LAST_EXIT_STATUS)?.toIntOrNull() ?: 0
+        set(value) = db.putMeta(K_LAST_EXIT_STATUS, value.toString())
 
     /** 最近一个记录周期的起点时刻 */
     var lastTickAt: Long

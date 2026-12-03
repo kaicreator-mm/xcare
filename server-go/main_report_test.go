@@ -119,6 +119,9 @@ func TestReportV1ResponseShapeLocked(t *testing.T) {
 	if logs != 0 {
 		t.Fatalf("v1 logs must not be stored, got %d", logs)
 	}
+	if resp.LogsAccepted != nil {
+		t.Fatalf("v1 response must not add logsAccepted: %v", *resp.LogsAccepted)
+	}
 }
 
 func TestReportV2FullPipeline(t *testing.T) {
@@ -131,8 +134,8 @@ func TestReportV2FullPipeline(t *testing.T) {
 	// v2 首报:携带 legacy + logs
 	w := postReport(t, e, map[string]interface{}{
 		"v": 2, "deviceId": "a-androidid", "deviceName": "Xiaomi", "appVersion": "0.3.0", "appVersionCode": 3,
-		"points": []map[string]interface{}{{"ts": now, "lat": 1, "lon": 2}},
-		"records": []map[string]interface{}{{"plugin": "device", "ts": now, "data": map[string]interface{}{"batteryPct": 90}}},
+		"points":          []map[string]interface{}{{"ts": now, "lat": 1, "lon": 2}},
+		"records":         []map[string]interface{}{{"plugin": "device", "ts": now, "data": map[string]interface{}{"batteryPct": 90}}},
 		"legacyDeviceIds": []string{"legacy-uuid"},
 		"logs":            []map[string]interface{}{{"seq": 7, "ts": now, "level": "W", "msg": "startForeground failed"}},
 	})
@@ -143,6 +146,12 @@ func TestReportV2FullPipeline(t *testing.T) {
 	json.Unmarshal(w.Body.Bytes(), &resp)
 	if len(resp.MergedDevices) != 1 || resp.MergedDevices[0] != "legacy-uuid" {
 		t.Fatalf("mergedDevices=%v", resp.MergedDevices)
+	}
+	if !resp.RecordsAccepted {
+		t.Fatal("recordsAccepted=false for successfully stored plugin record")
+	}
+	if resp.LogsAccepted == nil || !*resp.LogsAccepted {
+		t.Fatal("logsAccepted must be true after successful v2 log insert")
 	}
 	for _, k := range []string{"adaptive", "intervals", "logLevel"} {
 		if _, ok := resp.Config[k]; !ok {
@@ -160,6 +169,55 @@ func TestReportV2FullPipeline(t *testing.T) {
 	store.db.QueryRow("SELECT COUNT(*), MAX(level) FROM app_logs WHERE device_id='a-androidid'").Scan(&lg, &level)
 	if lg != 1 || level != "W" {
 		t.Fatalf("stored logs rows=%d level=%s", lg, level)
+	}
+}
+
+func TestReportReturnsNegativePluginRecordAckWhenPersistenceFails(t *testing.T) {
+	e, store, _ := newTestServer(t)
+	if _, err := store.db.Exec("DROP TABLE records"); err != nil {
+		t.Fatal(err)
+	}
+	now := int64(1796000000000)
+	w := postReport(t, e, map[string]interface{}{
+		"v": 2, "deviceId": "records-ack-device",
+		"points":  []map[string]interface{}{{"ts": now, "lat": 1, "lon": 2}},
+		"records": []map[string]interface{}{{"plugin": "device", "ts": now, "data": map[string]interface{}{"batteryPct": 90}}},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body)
+	}
+	var resp ReportResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Accepted != 1 || resp.Rejected != 0 {
+		t.Fatalf("point ack accepted=%d rejected=%d", resp.Accepted, resp.Rejected)
+	}
+	if resp.RecordsAccepted {
+		t.Fatal("recordsAccepted=true although record persistence failed")
+	}
+}
+
+func TestReportReturnsNegativeLogAckWhenPersistenceFails(t *testing.T) {
+	e, store, _ := newTestServer(t)
+	if _, err := store.db.Exec("DROP TABLE app_logs"); err != nil {
+		t.Fatal(err)
+	}
+	now := int64(1796000000000)
+	w := postReport(t, e, map[string]interface{}{
+		"v": 2, "deviceId": "logs-ack-device",
+		"points": []map[string]interface{}{{"ts": now, "lat": 1, "lon": 2}},
+		"logs":   []map[string]interface{}{{"seq": 1, "ts": now, "level": "E", "msg": "ack failure"}},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body)
+	}
+	var resp ReportResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.LogsAccepted == nil || *resp.LogsAccepted {
+		t.Fatalf("logsAccepted=%v, want explicit false", resp.LogsAccepted)
 	}
 }
 

@@ -38,29 +38,29 @@ var sessions sync.Map
 
 // Server 主服务
 type Server struct {
-	store   *Store
-	cm      *ConfigManager
-	pm      *PluginManager
-	am      *AdaptiveManager
-	root    string
-	prefix  string
+	store  *Store
+	cm     *ConfigManager
+	pm     *PluginManager
+	am     *AdaptiveManager
+	root   string
+	prefix string
 }
 
 // ReportRequest 上报请求
 type ReportRequest struct {
-	V              int             `json:"v"`
-	DeviceID       string          `json:"deviceId"`
-	DeviceName     string          `json:"deviceName"`
-	AppVersion     string          `json:"appVersion"`
-	AppVersionCode int             `json:"appVersionCode"`
-	ConfigVersion  int64           `json:"configVersion"`
-	AndroidSDK     *int            `json:"androidSdk"`
-	AndroidRelease string          `json:"androidRelease"`
-	Diag           json.RawMessage `json:"diag"`
-	Points         []Point         `json:"points"`
-	Records        []Record        `json:"records"`
-	LegacyDeviceIds []string       `json:"legacyDeviceIds"` // 重装前的旧随机 ID,触发一次性归并
-	Logs           []LogLine       `json:"logs"`            // 应用日志增量(0.3.0+)
+	V               int             `json:"v"`
+	DeviceID        string          `json:"deviceId"`
+	DeviceName      string          `json:"deviceName"`
+	AppVersion      string          `json:"appVersion"`
+	AppVersionCode  int             `json:"appVersionCode"`
+	ConfigVersion   int64           `json:"configVersion"`
+	AndroidSDK      *int            `json:"androidSdk"`
+	AndroidRelease  string          `json:"androidRelease"`
+	Diag            json.RawMessage `json:"diag"`
+	Points          []Point         `json:"points"`
+	Records         []Record        `json:"records"`
+	LegacyDeviceIds []string        `json:"legacyDeviceIds"` // 重装前的旧随机 ID,触发一次性归并
+	Logs            []LogLine       `json:"logs"`            // 应用日志增量(0.3.0+)
 }
 
 // ReportResponse 上报响应。Config 是面向客户端的扁平配置(见 ConfigManager.ClientConfig),
@@ -73,6 +73,7 @@ type ReportResponse struct {
 	Config          map[string]interface{} `json:"config"`
 	App             *AppRelease            `json:"app"`
 	RecordsAccepted bool                   `json:"recordsAccepted"`
+	LogsAccepted    *bool                  `json:"logsAccepted,omitempty"`
 	Plugins         []PluginOffer          `json:"plugins"`
 	MergedDevices   []string               `json:"mergedDevices,omitempty"` // 确认归并完成的旧 ID
 }
@@ -231,16 +232,20 @@ func (s *Server) handleReport(c *gin.Context) {
 		return
 	}
 
-	// 存储插件记录
+	// 存储插件记录；失败时明确返回 false，客户端不得推进本地 ACK。
+	recordsAccepted := true
 	if len(req.Records) > 0 {
 		if err := s.store.IngestRecords(req.Records); err != nil {
+			recordsAccepted = false
 			log.Printf("ingest records error: %v", err)
 		}
 	}
 
-	// 应用日志增量入库(v2+;失败非致命,客户端游标未收到即下次重发)
+	// 应用日志增量入库(v2+);只有成功入库才允许客户端推进日志游标。
+	logsAccepted := true
 	if req.V >= 2 && len(req.Logs) > 0 {
 		if _, err := s.store.InsertLogs(req.DeviceID, req.Logs, now); err != nil {
+			logsAccepted = false
 			log.Printf("insert logs error: %v", err)
 		}
 	}
@@ -258,10 +263,10 @@ func (s *Server) handleReport(c *gin.Context) {
 		if err != nil {
 			clientCfg = map[string]interface{}{"version": cfg.Version,
 				"recordIntervalMinutes": cfg.Settings.RecordIntervalMinutes,
-				"uploadIntervalMinutes":   cfg.Settings.UploadIntervalMinutes,
-				"fixTimeoutSeconds":       cfg.Settings.FixTimeoutSeconds,
-				"retentionDays":           cfg.Settings.RetentionDays,
-				"plugins":                 map[string]PluginSetting{}}
+				"uploadIntervalMinutes": cfg.Settings.UploadIntervalMinutes,
+				"fixTimeoutSeconds":     cfg.Settings.FixTimeoutSeconds,
+				"retentionDays":         cfg.Settings.RetentionDays,
+				"plugins":               map[string]PluginSetting{}}
 		}
 		clientCfg["adaptive"] = adaptiveCfg
 	} else {
@@ -269,10 +274,10 @@ func (s *Server) handleReport(c *gin.Context) {
 		if err != nil {
 			clientCfg = map[string]interface{}{"version": cfg.Version,
 				"recordIntervalMinutes": cfg.Settings.RecordIntervalMinutes,
-				"uploadIntervalMinutes":   cfg.Settings.UploadIntervalMinutes,
-				"fixTimeoutSeconds":       cfg.Settings.FixTimeoutSeconds,
-				"retentionDays":           cfg.Settings.RetentionDays,
-				"plugins":                 map[string]PluginSetting{}}
+				"uploadIntervalMinutes": cfg.Settings.UploadIntervalMinutes,
+				"fixTimeoutSeconds":     cfg.Settings.FixTimeoutSeconds,
+				"retentionDays":         cfg.Settings.RetentionDays,
+				"plugins":               map[string]PluginSetting{}}
 		}
 	}
 
@@ -284,6 +289,10 @@ func (s *Server) handleReport(c *gin.Context) {
 
 	log.Printf("report device=%s proto=%d points=%d new=%d logs=%d config_version=%d", req.DeviceID, req.V, len(points), fresh, len(req.Logs), req.ConfigVersion)
 
+	var logsAcceptedResponse *bool
+	if req.V >= 2 {
+		logsAcceptedResponse = &logsAccepted
+	}
 	c.JSON(http.StatusOK, ReportResponse{
 		OK:              true,
 		Accepted:        len(points),
@@ -291,7 +300,8 @@ func (s *Server) handleReport(c *gin.Context) {
 		ServerTime:      now,
 		Config:          clientCfg,
 		App:             app,
-		RecordsAccepted: true,
+		RecordsAccepted: recordsAccepted,
+		LogsAccepted:    logsAcceptedResponse,
 		Plugins:         plugins,
 		MergedDevices:   mergedDevices,
 	})

@@ -14,14 +14,18 @@ import java.net.URL
 
 internal sealed interface UploadResult {
     /**
-     * [rejected]=服务器判定为无效而丢弃的定位条数;[recordsAccepted]=服务器是否已接收并存储其它插件的记录
-     * (老版本服务器不认识 records,返回 false,记录留在本地下次再传);[app]=服务器发布的宿主更新;[plugins]=可下发的插件清单
+     * [rejected] 是服务端拒绝的定位条数；[recordsAccepted]/[logsAccepted] 表示服务端是否实际持久化。
+     * AckPresent 字段用于兼容未返回可选 ACK 的旧协议响应：缺失时保留本地数据，不推进游标；
+     * 显式 false 表示本次持久化失败并触发退避重试。
      */
     data class Success(
         val accepted: Int,
         val rejected: Int,
         val config: AppConfig?,
         val recordsAccepted: Boolean,
+        val recordsAckPresent: Boolean,
+        val logsAccepted: Boolean,
+        val logsAckPresent: Boolean,
         val app: UpdateInfo?,
         val plugins: List<RemotePlugin>,
         /** 服务器确认已完成归并的旧设备 ID(v2) */
@@ -53,7 +57,7 @@ internal class Uploader(private val url: String, private val token: String) {
     ): UploadResult {
         return try {
             val jsonStr = buildBody(deviceId, deviceName, points, records, cfg, diag, legacyDeviceIds, logsJson).toString()
-            L.i("UPLOAD_JSON: " + jsonStr.take(500))
+            // Do not copy raw request data into diagnostics.
             val body = jsonStr.toByteArray(Charsets.UTF_8)
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = CONNECT_TIMEOUT_MS
@@ -137,7 +141,7 @@ internal class Uploader(private val url: String, private val token: String) {
         JSONObject().put("raw", text)
     }
 
-    private fun parseResponse(code: Int, text: String, sent: Int): UploadResult {
+    internal fun parseResponse(code: Int, text: String, sent: Int): UploadResult {
         if (code != 200) {
             val detail = try {
                 JSONObject(text).optJSONObject("error")?.optString("message")
@@ -147,17 +151,25 @@ internal class Uploader(private val url: String, private val token: String) {
             return UploadResult.Failure("HTTP $code" + (detail?.let { ": $it" } ?: ""))
         }
         val obj = JSONObject(text)
-        if (!obj.optBoolean("ok", true)) {
+        if (!obj.optBoolean("ok", false)) {
             return UploadResult.Failure(obj.optJSONObject("error")?.optString("message") ?: "服务器拒绝")
         }
         val merged = obj.optJSONArray("mergedDevices")?.let { arr ->
             (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
         } ?: emptyList()
+        val accepted = obj.optInt("accepted", -1)
+        val rejected = obj.optInt("rejected", -1)
+        if (!SyncBatchAck.pointsComplete(sent, accepted, rejected)) {
+            return UploadResult.Failure("incomplete point acknowledgement")
+        }
         return UploadResult.Success(
-            accepted = obj.optInt("accepted", sent),
-            rejected = obj.optInt("rejected", 0),
+            accepted = accepted,
+            rejected = rejected,
             config = AppConfig.fromJson(obj.optJSONObject("config")),
-            recordsAccepted = obj.has("recordsAccepted"),
+            recordsAccepted = obj.optBoolean("recordsAccepted", false),
+            recordsAckPresent = obj.has("recordsAccepted"),
+            logsAccepted = obj.optBoolean("logsAccepted", false),
+            logsAckPresent = obj.has("logsAccepted"),
             app = UpdateInfo.fromJson(obj.optJSONObject("app")),
             plugins = RemotePlugin.parseAll(obj.optJSONArray("plugins")),
             mergedDevices = merged,

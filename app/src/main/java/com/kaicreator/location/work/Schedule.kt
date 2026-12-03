@@ -35,21 +35,22 @@ internal object Schedule {
                 .setInitialDelay(2, TimeUnit.MINUTES)
                 .addTag("xcare")
                 .build()
-            // UPDATE:配置变了能拿到新的间隔;重复调用不堆积
-            wm.enqueueUniquePeriodicWork(FLOOR_WORK, ExistingPeriodicWorkPolicy.UPDATE, req)
+            // KEEP:地板周期固定，重复启动不重置初始延迟或制造调度抖动
+            wm.enqueueUniquePeriodicWork(FLOOR_WORK, ExistingPeriodicWorkPolicy.KEEP, req)
         } catch (t: Throwable) {
             com.kaicreator.location.core.L.w("work floor schedule failed", t)
         }
     }
 
     /** 上传失败退避后交给系统约束通道;成功后 cancel,避免空转 */
-    fun scheduleUpload(context: Context) {
+    fun scheduleUpload(context: Context, initialDelayMs: Long = 0L) {
         try {
-            val req = OneTimeWorkRequestBuilder<UploadWorker>()
+            val builder = OneTimeWorkRequestBuilder<UploadWorker>()
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 2, TimeUnit.MINUTES)
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(UPLOAD_WORK, ExistingWorkPolicy.REPLACE, req)
+            if (initialDelayMs > 0L) builder.setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+            val req = builder.build()
+            WorkManager.getInstance(context).enqueueUniqueWork(UPLOAD_WORK, ExistingWorkPolicy.KEEP, req)
         } catch (t: Throwable) {
             com.kaicreator.location.core.L.w("work upload schedule failed", t)
         }

@@ -8,6 +8,21 @@
 
 上报服务器部署在 CI 服务器上，经 Caddy 以 `https://ci.kaicreator.com/location/` 对外提供。服务端同时兼容两代客户端，**按协议版本分流响应**（见下）。
 
+## 0.3.1：Android Runtime Reliability
+
+**目标**：在用户授权和 Android 系统允许的范围内，提高后台采集可用性、异常可诊断性、恢复能力和数据送达可靠性；不承诺进程永不被系统回收，也不绕过用户停止或权限限制。
+
+- **RuntimeStatus** 区分未启用、用户停止、缺少定位权限、等待启动、系统中断、能力降级和正常运行；运行状态根据当前 Service/Foreground 状态与权限实时计算，不依赖陈旧的持久化 RUNNING 标志。
+- Android 11 / API 30+ 采集 ApplicationExitInfo 最近退出原因，并通过现有诊断上报通道记录 LOW_MEMORY、CRASH、ANR、USER_REQUESTED 等原因；不把可能代表“从最近任务移除”的通用退出原因误判为应用内明确停止。
+- 将插件采集/落库移入 CollectionCoordinator；TrackerService 聚焦前台服务生命周期、通知、调度入口和唤醒锁。
+- UploadWorker 直接发送 SQLite 中已持久化的数据，不再为上传启动定位前台服务；Service 与 Worker 共用单进程同步 gate，避免并发重复发送。
+- 上传数据面与应用/插件更新控制面分离：Worker 不会在后台安装 APK 或改变插件运行时。
+- 服务端对插件记录和日志分别返回真实 ACK；客户端只在收到显式 true 后推进对应本地确认状态。v1 不增加 logsAccepted 字段，保持旧协议响应兼容。
+- WorkManager 使用 KEEP 避免重复启动时重置地板延迟；精确闹钟不可用时明确退化为非精确调度并记录诊断。
+- Device Protected Storage 只保留开机前需要的 trackingEnabled 开关；旧版镜像的设备 ID、服务器地址和令牌都会清除。
+
+版本兼容：保留 applicationId、稳定设备 ID、插件契约、SQLite 数据格式及协议 v1/v2；targetSdk 保持 34。本版本不增加保活 SDK、多进程守护或绕过系统限制的机制。模拟器/真机验收需由本地 Agent 按独立验证任务执行，不以 JVM 单测替代。
+
 ## 0.3.0：稳定设备 ID、保活/省电重构、日志上报
 
 **版本矩阵与兼容承诺**：0.2.0（协议 v1）是**长期兼容线**——已装机群不升级也能永远正常工作，服务端对 v1 的响应形态严格锁定在它解析的键集，不发任何新字段。0.3.0（协议 v2）解决三件事：
@@ -273,7 +288,7 @@ scp app/src/main/assets/plugins/device-v2.spk root@47.79.240.83:/root/location-s
 
 ```bash
 # 生成 latest.json(版本号、SHA-256)
-python3 -c "import json,hashlib,os; apk='app-release.apk'; print(json.dumps({'versionCode':3,'versionName':'0.3.0','sha256':hashlib.sha256(open(apk,'rb').read()).hexdigest()}))" > /root/location-server/app/latest.json
+python3 -c "import json,hashlib,os; apk='app-release.apk'; print(json.dumps({'versionCode':6,'versionName':'0.3.1','sha256':hashlib.sha256(open(apk,'rb').read()).hexdigest()}))" > /root/location-server/app/latest.json
 cp app-release.apk /root/location-server/app/latest.apk
 ```
 
