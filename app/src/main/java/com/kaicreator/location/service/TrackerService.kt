@@ -36,6 +36,7 @@ import com.kaicreator.location.data.Db
 import com.kaicreator.location.plugin.PluginManager
 import com.kaicreator.location.ui.MainActivity
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * 采集宿主的前台服务(定位类型)。所有实际工作都排在单线程 [worker] 上串行执行,主线程只做启动和通知。
@@ -58,7 +59,7 @@ class TrackerService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     private val notifLock = Any()
-    private var stopping = false
+    @Volatile private var stopping = false
     private var isForeground = false
     private var motionProbeOn = false
     private var stepSensorManager: SensorManager? = null
@@ -76,6 +77,7 @@ class TrackerService : Service() {
             prefs,
             db,
             pluginManager,
+            { !stopping },
             ::acquireWakeLock,
             ::releaseWakeLock,
         )
@@ -85,7 +87,7 @@ class TrackerService : Service() {
         prefs.lastStartFailure = null
         isRunning = true
         // 排在最前面:后面的任务都排在它后面,拿到的都是已初始化的插件管理器
-        worker.execute {
+        enqueueWorker {
             try {
                 pluginManager.init()
             } catch (e: Exception) {
@@ -98,6 +100,18 @@ class TrackerService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /** 所有 Service 工作都经过一个可关闭入口；销毁后拒绝新任务并丢弃排队任务。 */
+    private fun enqueueWorker(block: () -> Unit) {
+        if (stopping) return
+        try {
+            worker.execute {
+                if (!stopping) block()
+            }
+        } catch (_: RejectedExecutionException) {
+            L.d("service worker rejected task after teardown")
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!prefs.trackingEnabled && prefs.userStopped && intent?.action != ACTION_UPLOAD_NOW) {
@@ -159,10 +173,10 @@ class TrackerService : Service() {
     }
 
     override fun onDestroy() {
+        stopping = true
         isRunning = false
         isForegroundActive = false
         synchronized(notifLock) {
-            stopping = true
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
         netCallback?.let { cb ->
@@ -174,7 +188,7 @@ class TrackerService : Service() {
         netCallback = null
         releaseWakeLock()
         setMotionProbe(false)
-        worker.shutdown()
+        worker.shutdownNow()
         L.i("service destroyed")
         super.onDestroy()
     }
@@ -183,6 +197,7 @@ class TrackerService : Service() {
 
     /** 先排好下一次闹钟(防中途被杀丢周期),再让到期的插件采集、按需上报。 */
     private fun tick() {
+        if (stopping) return
         if (!prefs.trackingEnabled) {
             Scheduler.cancel(this)
             stopSelf()
@@ -193,13 +208,17 @@ class TrackerService : Service() {
         scheduleNext()
         try {
             collection.collect(prefs.config, dueOnly = true, tickStart = tickStart)
+            if (stopping) return
             flush(force = false)
+            if (stopping) return
             collection.purgeOld(prefs.config)
         } catch (e: Exception) {
             L.w("tick failed", e)
         } finally {
-            updateNotification()
-            scheduleNext()
+            if (!stopping) {
+                updateNotification()
+                scheduleNext()
+            }
         }
     }
 
@@ -210,6 +229,7 @@ class TrackerService : Service() {
      * (用来校验地址/令牌并拉取最新配置)。任何失败都不丢数据,只记录退避。
      */
     private fun flush(force: Boolean) {
+        if (stopping) return
         try {
             acquireWakeLock(WAKE_UPLOAD_MS)
             when (SyncCoordinator.run(
@@ -218,6 +238,7 @@ class TrackerService : Service() {
                 applyControlPlane = true,
                 pluginManager = pluginManager,
                 onConfigApplied = { applyConfig(it) },
+                shouldContinue = { !stopping },
             )) {
                 SyncOutcome.SUCCESS -> Schedule.uploadDone(applicationContext)
                 SyncOutcome.OFFLINE, SyncOutcome.RETRY -> {
@@ -230,11 +251,12 @@ class TrackerService : Service() {
             }
         } finally {
             releaseWakeLock()
-            updateNotification()
+            if (!stopping) updateNotification()
         }
     }
 
     private fun applyConfig(new: AppConfig) {
+        if (stopping) return
         prefs.config = new
         L.i("config updated: v${new.version} record=${new.recordIntervalSec}s upload=${new.uploadIntervalSec}s " +
             "fix=${new.fixTimeoutSec}s retention=${new.retentionDays}d plugins=${new.plugins}")
@@ -250,7 +272,7 @@ class TrackerService : Service() {
      * 两通道都断时互相兜底(地板拉起死服务,闹钟拉起被清任务)。
      */
     private fun scheduleNext() {
-        if (!prefs.trackingEnabled) return
+        if (stopping || !prefs.trackingEnabled) return
         val now = System.currentTimeMillis()
         val cfg = prefs.config
         val floorSec = FLOOR_PERIOD_SEC
@@ -274,6 +296,7 @@ class TrackerService : Service() {
      * 检到步伐 → 限频后直接排一次 tick(GPS 确认真在移动则进高频;误触发由状态机维持静止)。
      */
     private fun setMotionProbe(on: Boolean) {
+        if (stopping && on) return
         if (on == motionProbeOn) return
         try {
             if (on) {
@@ -351,6 +374,7 @@ class TrackerService : Service() {
     // ---------- 唤醒锁 ----------
 
     private fun acquireWakeLock(timeoutMs: Long) {
+        if (stopping) return
         try {
             val wl = wakeLock ?: getSystemService(PowerManager::class.java)
                 ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kaicreator:tracker")
