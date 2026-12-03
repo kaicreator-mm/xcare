@@ -240,9 +240,20 @@ class TrackerService : Service() {
                 onConfigApplied = { applyConfig(it) },
                 shouldContinue = { !stopping },
             )) {
-                SyncOutcome.SUCCESS -> Schedule.uploadDone(applicationContext)
+                SyncOutcome.SUCCESS -> {
+                    // 10 轮批次上限或旧协议缺少可选 ACK 时，仍可能有本地积压；交给独立 Worker/地板周期继续处理。
+                    if (prefs.trackingEnabled && !prefs.userStopped &&
+                        SyncCoordinator.hasPending(applicationContext)
+                    ) {
+                        Schedule.scheduleUpload(applicationContext)
+                    } else {
+                        Schedule.uploadDone(applicationContext)
+                    }
+                }
                 SyncOutcome.OFFLINE, SyncOutcome.RETRY -> {
-                    if (SyncCoordinator.hasPending(applicationContext)) {
+                    if (prefs.trackingEnabled && !prefs.userStopped &&
+                        SyncCoordinator.hasPending(applicationContext)
+                    ) {
                         Schedule.scheduleUpload(applicationContext)
                     }
                 }
