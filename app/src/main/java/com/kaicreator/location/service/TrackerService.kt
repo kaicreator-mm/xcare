@@ -239,6 +239,7 @@ class TrackerService : Service() {
                 pluginManager = pluginManager,
                 onConfigApplied = { applyConfig(it) },
                 shouldContinue = { !stopping },
+                maxRounds = 2,
             )) {
                 SyncOutcome.SUCCESS -> {
                     // 10 轮批次上限或旧协议缺少可选 ACK 时，仍可能有本地积压；交给独立 Worker/地板周期继续处理。
