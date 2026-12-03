@@ -172,6 +172,55 @@ func TestReportV2FullPipeline(t *testing.T) {
 	}
 }
 
+func TestReportReturnsNegativePluginRecordAckWhenPersistenceFails(t *testing.T) {
+	e, store, _ := newTestServer(t)
+	if _, err := store.db.Exec("DROP TABLE records"); err != nil {
+		t.Fatal(err)
+	}
+	now := int64(1796000000000)
+	w := postReport(t, e, map[string]interface{}{
+		"v": 2, "deviceId": "records-ack-device",
+		"points":  []map[string]interface{}{{"ts": now, "lat": 1, "lon": 2}},
+		"records": []map[string]interface{}{{"plugin": "device", "ts": now, "data": map[string]interface{}{"batteryPct": 90}}},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body)
+	}
+	var resp ReportResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Accepted != 1 || resp.Rejected != 0 {
+		t.Fatalf("point ack accepted=%d rejected=%d", resp.Accepted, resp.Rejected)
+	}
+	if resp.RecordsAccepted {
+		t.Fatal("recordsAccepted=true although record persistence failed")
+	}
+}
+
+func TestReportReturnsNegativeLogAckWhenPersistenceFails(t *testing.T) {
+	e, store, _ := newTestServer(t)
+	if _, err := store.db.Exec("DROP TABLE app_logs"); err != nil {
+		t.Fatal(err)
+	}
+	now := int64(1796000000000)
+	w := postReport(t, e, map[string]interface{}{
+		"v": 2, "deviceId": "logs-ack-device",
+		"points": []map[string]interface{}{{"ts": now, "lat": 1, "lon": 2}},
+		"logs":   []map[string]interface{}{{"seq": 1, "ts": now, "level": "E", "msg": "ack failure"}},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body)
+	}
+	var resp ReportResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.LogsAccepted == nil || *resp.LogsAccepted {
+		t.Fatalf("logsAccepted=%v, want explicit false", resp.LogsAccepted)
+	}
+}
+
 func TestReportUnsupportedProtocol(t *testing.T) {
 	e, _, _ := newTestServer(t)
 	w := postReport(t, e, map[string]interface{}{"v": 3, "deviceId": "d", "points": []interface{}{}})
