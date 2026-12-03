@@ -61,7 +61,7 @@ internal object RuntimeDiagnostics {
             put("lastFixFailAt", prefs.lastFixFailAt)
             put("pendingPoints", db.pendingCount())
             put("pendingRecords", db.pendingRecordCount())
-            put("plugins", if (pluginManager?.isInitialized == true) pluginManager.diagnostics() else JSONObject.NULL)
+            put("plugins", if (pluginManager?.isInitialized == true) pluginManager.diagnostics() else JSONArray())
             put(
                 "pluginsState",
                 when {
