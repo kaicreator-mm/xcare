@@ -38,29 +38,29 @@ var sessions sync.Map
 
 // Server 主服务
 type Server struct {
-	store   *Store
-	cm      *ConfigManager
-	pm      *PluginManager
-	am      *AdaptiveManager
-	root    string
-	prefix  string
+	store  *Store
+	cm     *ConfigManager
+	pm     *PluginManager
+	am     *AdaptiveManager
+	root   string
+	prefix string
 }
 
 // ReportRequest 上报请求
 type ReportRequest struct {
-	V              int             `json:"v"`
-	DeviceID       string          `json:"deviceId"`
-	DeviceName     string          `json:"deviceName"`
-	AppVersion     string          `json:"appVersion"`
-	AppVersionCode int             `json:"appVersionCode"`
-	ConfigVersion  int64           `json:"configVersion"`
-	AndroidSDK     *int            `json:"androidSdk"`
-	AndroidRelease string          `json:"androidRelease"`
-	Diag           json.RawMessage `json:"diag"`
-	Points         []Point         `json:"points"`
-	Records        []Record        `json:"records"`
-	LegacyDeviceIds []string       `json:"legacyDeviceIds"` // 重装前的旧随机 ID,触发一次性归并
-	Logs           []LogLine       `json:"logs"`            // 应用日志增量(0.3.0+)
+	V               int             `json:"v"`
+	DeviceID        string          `json:"deviceId"`
+	DeviceName      string          `json:"deviceName"`
+	AppVersion      string          `json:"appVersion"`
+	AppVersionCode  int             `json:"appVersionCode"`
+	ConfigVersion   int64           `json:"configVersion"`
+	AndroidSDK      *int            `json:"androidSdk"`
+	AndroidRelease  string          `json:"androidRelease"`
+	Diag            json.RawMessage `json:"diag"`
+	Points          []Point         `json:"points"`
+	Records         []Record        `json:"records"`
+	LegacyDeviceIds []string        `json:"legacyDeviceIds"` // 重装前的旧随机 ID,触发一次性归并
+	Logs            []LogLine       `json:"logs"`            // 应用日志增量(0.3.0+)
 }
 
 // ReportResponse 上报响应。Config 是面向客户端的扁平配置(见 ConfigManager.ClientConfig),
@@ -263,10 +263,10 @@ func (s *Server) handleReport(c *gin.Context) {
 		if err != nil {
 			clientCfg = map[string]interface{}{"version": cfg.Version,
 				"recordIntervalMinutes": cfg.Settings.RecordIntervalMinutes,
-				"uploadIntervalMinutes":   cfg.Settings.UploadIntervalMinutes,
-				"fixTimeoutSeconds":       cfg.Settings.FixTimeoutSeconds,
-				"retentionDays":           cfg.Settings.RetentionDays,
-				"plugins":                 map[string]PluginSetting{}}
+				"uploadIntervalMinutes": cfg.Settings.UploadIntervalMinutes,
+				"fixTimeoutSeconds":     cfg.Settings.FixTimeoutSeconds,
+				"retentionDays":         cfg.Settings.RetentionDays,
+				"plugins":               map[string]PluginSetting{}}
 		}
 		clientCfg["adaptive"] = adaptiveCfg
 	} else {
@@ -274,10 +274,10 @@ func (s *Server) handleReport(c *gin.Context) {
 		if err != nil {
 			clientCfg = map[string]interface{}{"version": cfg.Version,
 				"recordIntervalMinutes": cfg.Settings.RecordIntervalMinutes,
-				"uploadIntervalMinutes":   cfg.Settings.UploadIntervalMinutes,
-				"fixTimeoutSeconds":       cfg.Settings.FixTimeoutSeconds,
-				"retentionDays":           cfg.Settings.RetentionDays,
-				"plugins":                 map[string]PluginSetting{}}
+				"uploadIntervalMinutes": cfg.Settings.UploadIntervalMinutes,
+				"fixTimeoutSeconds":     cfg.Settings.FixTimeoutSeconds,
+				"retentionDays":         cfg.Settings.RetentionDays,
+				"plugins":               map[string]PluginSetting{}}
 		}
 	}
 
