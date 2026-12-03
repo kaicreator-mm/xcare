@@ -55,6 +55,7 @@ internal object SyncCoordinator {
                 L.readSince(prefs.logCursor, LOG_BUDGET_BYTES, cfg.logLevel)
             }
             val pending = db.pendingCount() + db.pendingRecordCount() + logEntries.size
+            if (!force && pending == 0) return SyncOutcome.NO_WORK
             val now = System.currentTimeMillis()
             if (!force && !ignoreBackoff && !Plan.uploadDue(pending, prefs.nextAttemptAt, now)) {
                 return SyncOutcome.NO_WORK
@@ -165,7 +166,7 @@ internal object SyncCoordinator {
                 }
 
                 if (points.isEmpty() && records.isEmpty()) break
-                if (applyControlPlane && !shouldContinue()) break
+                if (!shouldContinue()) break
             }
             if (explicitAckFailure) {
                 recordFailure(prefs, "server explicitly rejected plugin records or application logs")
