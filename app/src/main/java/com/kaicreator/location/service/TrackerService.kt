@@ -77,7 +77,7 @@ class TrackerService : Service() {
             prefs,
             db,
             pluginManager,
-            { !stopping },
+            { !stopping && prefs.trackingEnabled && !prefs.userStopped && Perms.hasLocation(this) },
             ::acquireWakeLock,
             ::releaseWakeLock,
         )
@@ -96,7 +96,7 @@ class TrackerService : Service() {
         }
         registerNetworkCallback()
         Schedule.syncFloor(this, prefs.trackingEnabled)
-        L.i("service created (id=${prefs.deviceId()})")
+        L.i("service created")
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -114,9 +114,10 @@ class TrackerService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (prefs.userStopped && intent?.action != ACTION_UPLOAD_NOW) {
+        if (!prefs.trackingEnabled || prefs.userStopped) {
             L.i("user stop recorded; refusing automatic service restart")
             Scheduler.cancel(this)
+            Schedule.cancelAll(this)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -124,6 +125,8 @@ class TrackerService : Service() {
             // 定位权限已被收回:无法再以定位类型前台运行。收掉闹钟静默退出,等用户重新授权。
             L.w("location permission missing; stopping")
             prefs.lastStartFailure = "location_permission_missing"
+            prefs.trackingEnabled = false
+            Schedule.cancelAll(this)
             Scheduler.cancel(this)
             stopSelf()
             return START_NOT_STICKY
@@ -229,7 +232,7 @@ class TrackerService : Service() {
      * (用来校验地址/令牌并拉取最新配置)。任何失败都不丢数据,只记录退避。
      */
     private fun flush(force: Boolean) {
-        if (stopping) return
+        if (stopping || !prefs.trackingEnabled || prefs.userStopped || !Perms.hasLocation(this)) return
         try {
             acquireWakeLock(WAKE_UPLOAD_MS)
             when (SyncCoordinator.run(
@@ -238,7 +241,7 @@ class TrackerService : Service() {
                 applyControlPlane = true,
                 pluginManager = pluginManager,
                 onConfigApplied = { applyConfig(it) },
-                shouldContinue = { !stopping },
+                shouldContinue = { !stopping && prefs.trackingEnabled && !prefs.userStopped && Perms.hasLocation(this) },
                 maxRounds = 2,
             )) {
                 SyncOutcome.SUCCESS -> {
@@ -517,7 +520,10 @@ class TrackerService : Service() {
         }
 
         /** 是否具备自启条件:用户已开启记录,且持有定位权限 */
-        fun canSelfStart(context: Context): Boolean =
-            Prefs.get(context).let { it.trackingEnabled && !it.userStopped } && Perms.hasLocation(context)
+        fun canSelfStart(context: Context): Boolean {
+            val prefs = Prefs.get(context)
+            ProcessExitDiagnostics.capture(context, prefs)
+            return prefs.trackingEnabled && !prefs.userStopped && Perms.hasLocation(context)
+        }
     }
 }

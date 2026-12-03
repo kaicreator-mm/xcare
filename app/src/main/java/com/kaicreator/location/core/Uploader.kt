@@ -57,7 +57,7 @@ internal class Uploader(private val url: String, private val token: String) {
     ): UploadResult {
         return try {
             val jsonStr = buildBody(deviceId, deviceName, points, records, cfg, diag, legacyDeviceIds, logsJson).toString()
-            L.i("UPLOAD_JSON: " + jsonStr.take(500))
+            // Do not copy raw request data into diagnostics.
             val body = jsonStr.toByteArray(Charsets.UTF_8)
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = CONNECT_TIMEOUT_MS

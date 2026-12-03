@@ -51,6 +51,7 @@ internal class CollectionCoordinator(
                     L.w("plugin ${plugin.name} crashed the host worker", e)
                     emptyList()
                 }
+                if (!shouldContinue()) break
                 store(plugin.name, records)
                 if (plugin.name == LOCATION) {
                     if (dueOnly) prefs.lastTickAt = tickStart
@@ -136,7 +137,8 @@ internal class CollectionCoordinator(
             null
         }
 
-        override fun log(message: String) = L.i("[$pluginName] $message")
+        // Plugin-provided text may contain raw locations or identifiers.
+        override fun log(message: String) = Unit
     }
 
     private fun updateAdaptive(cfg: AppConfig, newest: PluginRecord) {

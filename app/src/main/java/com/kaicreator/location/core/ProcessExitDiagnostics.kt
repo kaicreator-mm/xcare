@@ -8,6 +8,7 @@ import android.os.Build
 /** API 30+ 的系统进程退出证据。只记录最新且尚未处理的一条，避免重复上报。 */
 internal object ProcessExitDiagnostics {
     fun capture(context: Context, prefs: Prefs) {
+        prefs.lastExitDescription = null
         if (Build.VERSION.SDK_INT < 30) return
         try {
             val manager = context.getSystemService(ActivityManager::class.java) ?: return
@@ -16,25 +17,29 @@ internal object ProcessExitDiagnostics {
             if (latest.timestamp <= prefs.lastExitAt) return
 
             val reason = reasonName(latest.reason)
-            val description = latest.description
-                ?.replace(Regex("[\\r\\n\\t]+"), " ")
-                ?.take(180)
             prefs.lastExitAt = latest.timestamp
             prefs.lastExitReason = reason
-            prefs.lastExitDescription = description
             prefs.lastExitImportance = latest.importance
             prefs.lastExitStatus = latest.status
-            // USER_REQUESTED 同时覆盖 force-stop 与从 Recents 移除任务，公开 API 不提供稳定的子原因。
-            // 只记录退出证据；不据此永久关闭采集。应用内显式停止仍由 userStopped 持久化，
-            // force-stop/Task Manager 的后台限制则由 Android 自身执行。
+            // 原因存在歧义时保守暂停，等待用户明确重新开启。
+            if (requiresReauthorization(latest.reason)) {
+                prefs.trackingEnabled = false
+                if (latest.reason != ApplicationExitInfo.REASON_PERMISSION_CHANGE) prefs.userStopped = true
+            }
             L.w(
                 "previous process exit: reason=$reason at=${latest.timestamp} " +
-                    "importance=${latest.importance}" +
-                    (description?.let { " description=$it" } ?: "")
+                    "importance=${latest.importance}"
             )
         } catch (e: Exception) {
             L.w("historical process exit query failed", e)
         }
+    }
+
+    internal fun requiresReauthorization(reason: Int): Boolean = when (reason) {
+        ApplicationExitInfo.REASON_USER_REQUESTED,
+        ApplicationExitInfo.REASON_USER_STOPPED,
+        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> true
+        else -> false
     }
 
     internal fun reasonName(reason: Int): String = when (reason) {

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.kaicreator.location.core.L
+import com.kaicreator.location.core.Perms
 import com.kaicreator.location.core.Prefs
 import com.kaicreator.location.core.ProcessExitDiagnostics
 import com.kaicreator.location.core.SyncCoordinator
@@ -21,13 +22,13 @@ class UploadWorker(context: Context, params: WorkerParameters) : Worker(context,
         return try {
             val prefs = Prefs.get(app)
             ProcessExitDiagnostics.capture(app, prefs)
-            if (!prefs.trackingEnabled || prefs.userStopped) return Result.success()
+            if (!prefs.trackingEnabled || prefs.userStopped || !Perms.hasLocation(app)) return Result.success()
             when (
                 SyncCoordinator.run(
                     context = app,
                     force = false,
                     applyControlPlane = false,
-                    shouldContinue = { !isStopped && prefs.trackingEnabled && !prefs.userStopped },
+                    shouldContinue = { !isStopped && prefs.trackingEnabled && !prefs.userStopped && Perms.hasLocation(app) },
                     ignoreBackoff = true,
                 )
             ) {

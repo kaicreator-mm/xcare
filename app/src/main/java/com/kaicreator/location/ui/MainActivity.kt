@@ -131,7 +131,8 @@ class MainActivity : Activity() {
             else TrackerService.start(this, TrackerService.ACTION_SAMPLE_NOW)
         }
         btnUploadNow.setOnClickListener {
-            if (Perms.hasLocation(this)) TrackerService.start(this, TrackerService.ACTION_UPLOAD_NOW)
+            if (!prefs.trackingEnabled || prefs.userStopped) toast(R.string.toast_need_enable)
+            else if (Perms.hasLocation(this)) TrackerService.start(this, TrackerService.ACTION_UPLOAD_NOW)
             else toast(R.string.toast_need_location)
         }
         btnNotif.setOnClickListener {
@@ -152,10 +153,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         isResumed = true
-        // 回到前台时自愈:已开启采集但服务没在跑(被厂商清理等)就再拉起来
-        if (prefs.trackingEnabled && !prefs.userStopped && Perms.hasLocation(this) && !TrackerService.isRunning) {
-            TrackerService.start(this, TrackerService.ACTION_START)
-        }
+        // Merely reopening the UI does not authorize restarting collection.
         // 从“更新已就绪”的通知点进来:直接进入安装
         if (intent.getBooleanExtra(AppUpdate.EXTRA_INSTALL_UPDATE, false)) {
             intent.removeExtra(AppUpdate.EXTRA_INSTALL_UPDATE)
@@ -415,8 +413,7 @@ class MainActivity : Activity() {
         prefs.serverUrl = url
         prefs.token = editToken.text.toString()
         toast(R.string.toast_saved)
-        // 立刻发一次上报(没有积压就发空上报):验证新地址/令牌,并拉取服务器配置
-        if (Perms.hasLocation(this)) TrackerService.start(this, TrackerService.ACTION_UPLOAD_NOW)
+        // Saving settings does not authorize transmission of stored records.
     }
 
     private fun toast(resId: Int) = Toast.makeText(this, resId, Toast.LENGTH_SHORT).show()

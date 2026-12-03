@@ -23,15 +23,11 @@ internal object SyncCoordinator {
     private val gate = SyncGate()
     private const val BATCH_SIZE = 500
     private const val MAX_ROUNDS = 10
-    private const val LOG_BUDGET_BYTES = 36_000
 
     fun hasPending(context: Context): Boolean {
         val app = context.applicationContext
-        val prefs = Prefs.get(app)
         val db = Db.get(app)
-        if (db.pendingCount() > 0 || db.pendingRecordCount() > 0) return true
-        return prefs.config.logLevel != AppConfig.LOG_OFF &&
-            L.readSince(prefs.logCursor, LOG_BUDGET_BYTES, prefs.config.logLevel).first.isNotEmpty()
+        return db.pendingCount() > 0 || db.pendingRecordCount() > 0
     }
 
     fun run(
@@ -50,12 +46,9 @@ internal object SyncCoordinator {
             val prefs = Prefs.get(app)
             val db = Db.get(app)
             val cfg = prefs.config
-            val (logEntries, logMaxSeq) = if (cfg.logLevel == AppConfig.LOG_OFF) {
-                emptyList<L.Entry>() to prefs.logCursor
-            } else {
-                L.readSince(prefs.logCursor, LOG_BUDGET_BYTES, cfg.logLevel)
-            }
-            val pending = db.pendingCount() + db.pendingRecordCount() + logEntries.size
+            // Keep diagnostics local until separate explicit export authorization exists.
+            if (!prefs.trackingEnabled || prefs.userStopped || !Perms.hasLocation(app) || !shouldContinue()) return SyncOutcome.NO_WORK
+            val pending = db.pendingCount() + db.pendingRecordCount()
             if (!force && pending == 0L) return SyncOutcome.NO_WORK
             val now = System.currentTimeMillis()
             if (!force && !ignoreBackoff && !Plan.uploadDue(pending, prefs.nextAttemptAt, now)) {
@@ -72,17 +65,16 @@ internal object SyncCoordinator {
             val roundLimit = maxRounds.coerceIn(1, MAX_ROUNDS)
             var handledControlPlane = false
             var recordsAcceptedThisRun = true
-            var logsAcceptedThisRun = false
             var explicitAckFailure = false
             var sentAny = false
 
             while (rounds++ < roundLimit) {
-                if (!shouldContinue()) break
+                if (!shouldContinue() || !prefs.trackingEnabled || prefs.userStopped || !Perms.hasLocation(app)) break
                 val points = db.pending(BATCH_SIZE)
                 val records = if (recordsAcceptedThisRun) db.pendingRecords(BATCH_SIZE) else emptyList()
-                val logsJson = if (rounds == 1 && logEntries.isNotEmpty()) L.toJsonArray(logEntries) else null
                 val forcedEmptyReport = force && rounds == 1
-                if (points.isEmpty() && records.isEmpty() && logsJson == null && !forcedEmptyReport) break
+                if (points.isEmpty() && records.isEmpty() && !forcedEmptyReport) break
+                if (!shouldContinue() || !prefs.trackingEnabled || prefs.userStopped || !Perms.hasLocation(app)) break
 
                 when (val result = uploader.report(
                     prefs.deviceId(),
@@ -90,9 +82,8 @@ internal object SyncCoordinator {
                     points,
                     records,
                     cfg,
-                    RuntimeDiagnostics.build(app, prefs, db, pluginManager),
+                    null, // runtime diagnostics stay local
                     if (rounds == 1) legacy else emptyList(),
-                    logsJson,
                 )) {
                     is UploadResult.Failure -> {
                         recordFailure(prefs, result.message)
@@ -112,9 +103,6 @@ internal object SyncCoordinator {
                         if (SyncAckPolicy.retryRecords(records.size, result.recordsAckPresent, result.recordsAccepted)) {
                             explicitAckFailure = true
                         }
-                        if (SyncAckPolicy.retryLogs(logEntries.size, result.logsAckPresent, result.logsAccepted)) {
-                            explicitAckFailure = true
-                        }
                         if (result.recordsAccepted && records.isNotEmpty()) {
                             db.markRecordsSynced(records, doneAt)
                         }
@@ -130,18 +118,9 @@ internal object SyncCoordinator {
                         }
                         prefs.lastUploadOkAt = doneAt
 
-                        if (logsJson != null) {
-                            if (result.logsAckPresent && result.logsAccepted && logMaxSeq > prefs.logCursor) {
-                                logsAcceptedThisRun = true
-                                prefs.logCursor = logMaxSeq
-                                L.i("logs shipped: ${logEntries.size} (cursor -> $logMaxSeq)")
-                            } else if (!result.logsAccepted) {
-                                L.w("server did not acknowledge logs; log cursor retained")
-                            }
-                        }
                         if (result.mergedDevices.isNotEmpty()) {
                             prefs.ackMergedDevices(result.mergedDevices)
-                            L.i("legacy devices merged on server: ${result.mergedDevices}")
+                            L.i("legacy devices merged on server: ${result.mergedDevices.size}")
                         }
                         L.i(
                             "upload ok: points=${points.size} records=${records.size}" +
@@ -171,15 +150,13 @@ internal object SyncCoordinator {
                 if (!shouldContinue()) break
             }
             if (explicitAckFailure) {
-                recordFailure(prefs, "server explicitly rejected plugin records or application logs")
+                recordFailure(prefs, "server explicitly rejected plugin records")
                 return SyncOutcome.RETRY
             }
             val remainingPoints = db.pendingCount() > 0
             val remainingRecords = recordsAcceptedThisRun && db.pendingRecordCount() > 0
-            val remainingLogs = logsAcceptedThisRun &&
-                prefs.config.logLevel != AppConfig.LOG_OFF &&
-                L.readSince(prefs.logCursor, LOG_BUDGET_BYTES, prefs.config.logLevel).first.isNotEmpty()
-            if (remainingPoints || remainingRecords || remainingLogs) {
+            if (!shouldContinue() || !prefs.trackingEnabled || prefs.userStopped || !Perms.hasLocation(app)) return SyncOutcome.NO_WORK
+            if (remainingPoints || remainingRecords) {
                 // 当前轮次已确认的数据安全落库；剩余批次交给 WorkManager 继续处理。
                 prefs.nextAttemptAt = System.currentTimeMillis()
                 return SyncOutcome.RETRY

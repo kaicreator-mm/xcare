@@ -94,7 +94,7 @@ class Prefs private constructor(private val db: Db, private val context: Context
         if (stored == null) {
             val id = stable ?: ("r-" + UUID.randomUUID())
             db.putMeta(K_DEVICE_ID, id)
-            L.i("device id assigned: $id (source=${if (stable != null) "android_id" else "random"})")
+            L.i("device id assigned (source=${if (stable != null) "android_id" else "random"})")
             return id
         }
         if (stable != null && stored != stable) {
@@ -103,7 +103,7 @@ class Prefs private constructor(private val db: Db, private val context: Context
             if (stored !in legacy) legacy += stored
             db.putMeta(K_LEGACY_IDS, JSONArray(legacy).toString())
             db.putMeta(K_DEVICE_ID, stable)
-            L.i("device id migrated: $stored -> $stable (legacy registered)")
+            L.i("device id migrated (legacy registered)")
             return stable
         }
         return stored

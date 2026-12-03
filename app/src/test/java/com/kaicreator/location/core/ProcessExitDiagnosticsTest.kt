@@ -2,6 +2,8 @@ package com.kaicreator.location.core
 
 import android.app.ApplicationExitInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class ProcessExitDiagnosticsTest {
@@ -16,9 +18,13 @@ class ProcessExitDiagnosticsTest {
     }
 
     @Test
-    fun recordsGenericUserRequestedExitWithoutTreatingItAsAnAppPreference() {
+    fun mapsUserRequestedExitAndRequiresDeliberateReauthorization() {
         assertEquals("user_requested", ProcessExitDiagnostics.reasonName(ApplicationExitInfo.REASON_USER_REQUESTED))
         assertEquals("user_stopped", ProcessExitDiagnostics.reasonName(ApplicationExitInfo.REASON_USER_STOPPED))
+        assertTrue(ProcessExitDiagnostics.requiresReauthorization(ApplicationExitInfo.REASON_USER_REQUESTED))
+        assertTrue(ProcessExitDiagnostics.requiresReauthorization(ApplicationExitInfo.REASON_USER_STOPPED))
+        assertTrue(ProcessExitDiagnostics.requiresReauthorization(ApplicationExitInfo.REASON_PERMISSION_CHANGE))
+        assertFalse(ProcessExitDiagnostics.requiresReauthorization(ApplicationExitInfo.REASON_LOW_MEMORY))
     }
 
     @Test
