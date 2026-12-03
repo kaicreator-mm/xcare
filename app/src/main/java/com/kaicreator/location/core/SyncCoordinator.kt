@@ -66,6 +66,7 @@ internal object SyncCoordinator {
             var rounds = 0
             var handledControlPlane = false
             var recordsSupported: Boolean? = null
+            var explicitAckFailure = false
             var sentAny = false
 
             while (rounds++ < MAX_ROUNDS) {
@@ -101,6 +102,12 @@ internal object SyncCoordinator {
                         val doneAt = System.currentTimeMillis()
                         if (points.isNotEmpty()) db.markSynced(points.map { it.ts }, doneAt)
                         recordsSupported = result.recordsAccepted
+                        if (SyncAckPolicy.retryRecords(records.size, result.recordsAckPresent, result.recordsAccepted)) {
+                            explicitAckFailure = true
+                        }
+                        if (SyncAckPolicy.retryLogs(logEntries.size, result.logsAckPresent, result.logsAccepted)) {
+                            explicitAckFailure = true
+                        }
                         if (result.recordsAccepted && records.isNotEmpty()) {
                             db.markRecordsSynced(records, doneAt)
                         }
@@ -152,6 +159,10 @@ internal object SyncCoordinator {
 
                 if (points.isEmpty() && records.isEmpty()) break
                 if (applyControlPlane && !shouldContinue()) break
+            }
+            if (explicitAckFailure) {
+                recordFailure(prefs, "server explicitly rejected plugin records or application logs")
+                return SyncOutcome.RETRY
             }
             return if (sentAny) SyncOutcome.SUCCESS else SyncOutcome.NO_WORK
         } catch (e: Exception) {
