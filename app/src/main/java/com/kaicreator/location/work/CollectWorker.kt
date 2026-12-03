@@ -43,8 +43,7 @@ class CollectWorker(context: Context, params: WorkerParameters) : Worker(context
             return Result.success()
         }
         val due = !prefs.highFrequency && prefs.idleDueAt in 1..now
-        // 上传到期但处于静止地板模式:tick 没到、闹钟已撤——由这里补一次点火,
-        // 否则积压数据要等下一个采集到期才送出(生产档 idle 120min × upload 60min 最坏拖 2 小时)
+        // 采集到期或充电恢复时触发采集服务；上传由独立 CONNECTED Worker 负责。
         if (due || snap.charging) {
             L.i("floor trigger: collectDue=$due uploadDue=$uploadDue charging=${snap.charging}")
             TrackerService.start(applicationContext, TrackerService.ACTION_TICK)
