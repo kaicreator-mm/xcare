@@ -69,6 +69,7 @@ internal object SyncCoordinator {
             var sentAny = false
 
             while (rounds++ < MAX_ROUNDS) {
+                if (applyControlPlane && !shouldContinue()) break
                 val points = db.pending(BATCH_SIZE)
                 val records = if (recordsSupported == false) emptyList() else db.pendingRecords(BATCH_SIZE)
                 val logsJson = if (rounds == 1 && logEntries.isNotEmpty()) L.toJsonArray(logEntries) else null
@@ -135,13 +136,13 @@ internal object SyncCoordinator {
                         if (applyControlPlane && !handledControlPlane && shouldContinue()) {
                             handledControlPlane = true
                             result.config?.let { newConfig ->
-                                if (newConfig != prefs.config) {
+                                if (shouldContinue() && newConfig != prefs.config) {
                                     if (onConfigApplied != null) onConfigApplied(newConfig)
                                     else prefs.config = newConfig
                                 }
                             }
-                            AppUpdate.onReport(app, result.app)
-                            if (result.plugins.isNotEmpty() && pluginManager?.isInitialized == true) {
+                            if (shouldContinue()) AppUpdate.onReport(app, result.app)
+                            if (shouldContinue() && result.plugins.isNotEmpty() && pluginManager?.isInitialized == true) {
                                 pluginManager.sync(result.plugins, prefs.serverUrl, prefs.token)
                             }
                         }
