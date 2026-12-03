@@ -4,7 +4,6 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
-import com.kaicreator.location.work.Schedule
 
 /** API 30+ 的系统进程退出证据。只记录最新且尚未处理的一条，避免重复上报。 */
 internal object ProcessExitDiagnostics {
@@ -25,14 +24,9 @@ internal object ProcessExitDiagnostics {
             prefs.lastExitDescription = description
             prefs.lastExitImportance = latest.importance
             prefs.lastExitStatus = latest.status
-            if (isUserInitiatedStop(latest.reason, Build.VERSION.SDK_INT)) {
-                // Android 14+ USER_REQUESTED 已不再兼作应用更新原因，可安全视为用户明确停止。
-                prefs.userStopped = true
-                prefs.trackingEnabled = false
-                Scheduler.cancel(context)
-                Schedule.cancelAll(context)
-                L.w("user requested app stop; tracking and background work disabled until explicit re-enable")
-            }
+            // USER_REQUESTED 同时覆盖 force-stop 与从 Recents 移除任务，公开 API 不提供稳定的子原因。
+            // 只记录退出证据；不据此永久关闭采集。应用内显式停止仍由 userStopped 持久化，
+            // force-stop/Task Manager 的后台限制则由 Android 自身执行。
             L.w(
                 "previous process exit: reason=$reason at=${latest.timestamp} " +
                     "importance=${latest.importance}" +
@@ -42,12 +36,6 @@ internal object ProcessExitDiagnostics {
             L.w("historical process exit query failed", e)
         }
     }
-
-    internal fun isUserInitiatedStop(
-        reason: Int,
-        sdkInt: Int = Build.VERSION.SDK_INT,
-    ): Boolean = reason == ApplicationExitInfo.REASON_USER_REQUESTED &&
-        sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
 
     internal fun reasonName(reason: Int): String = when (reason) {
         ApplicationExitInfo.REASON_UNKNOWN -> "unknown"
