@@ -23,8 +23,9 @@ class CollectWorker(context: Context, params: WorkerParameters) : Worker(context
         L.attach(applicationContext.filesDir)
         val prefs = Prefs.get(applicationContext)
         ProcessExitDiagnostics.capture(applicationContext, prefs)
-        if (!prefs.trackingEnabled) {
+        if (!prefs.trackingEnabled || prefs.userStopped) {
             Scheduler.cancel(applicationContext)
+            Schedule.cancelAll(applicationContext)
             return Result.success()
         }
         val now = System.currentTimeMillis()
