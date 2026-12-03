@@ -44,6 +44,18 @@ class RuntimeStateTest {
     }
 
     @Test
+    fun reportsMissingBackgroundCapabilityEvenWhenServiceIsNotRunning() {
+        assertEquals(
+            RuntimeStatus.DEGRADED,
+            RuntimeState.classify(RuntimeStateInput(trackingEnabled = true, hasBackgroundLocation = false)),
+        )
+        assertEquals(
+            RuntimeStatus.DEGRADED,
+            RuntimeState.classify(RuntimeStateInput(trackingEnabled = true, exactAlarmAllowed = false)),
+        )
+    }
+
+    @Test
     fun distinguishesStartFailureFromPreviouslyRunningServiceInterruption() {
         assertEquals(
             RuntimeStatus.DEGRADED,
