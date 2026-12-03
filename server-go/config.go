@@ -22,6 +22,7 @@ type Config struct {
 	Intervals          IntervalsConfig            `json:"intervals"`
 	LogLevel           string                     `json:"logLevel"`          // off/error/warn/info(默认 warn)
 	DeviceLogLevels    map[string]string          `json:"deviceLogLevels"`   // 按设备覆盖(事故期调 info 全量)
+	DeviceIntervals    map[string]IntervalsConfig `json:"deviceIntervals"`   // 按设备覆盖采集周期(把非测试设备钉回生产档,不影响全局测试组)
 }
 
 // PluginSetting 单个采集插件的启停与周期(客户端 AppConfig.PluginSetting 对应)
@@ -291,6 +292,12 @@ func (cm *ConfigManager) MigrateDeviceRefs(oldID, newID string) error {
 			changed = true
 		}
 	}
+	if v, ok := cfg.DeviceIntervals[oldID]; ok {
+		if _, exists := cfg.DeviceIntervals[newID]; !exists {
+			cfg.DeviceIntervals[newID] = v
+			changed = true
+		}
+	}
 	if changed {
 		return cm.Save(cfg)
 	}
@@ -346,6 +353,10 @@ func (cm *ConfigManager) ClientConfig(deviceID string, fixedLocations []FixedLoc
 			logLevel = dev
 		}
 	}
+	intervals := cfg.Intervals
+	if dev, ok := cfg.DeviceIntervals[deviceID]; ok && dev.Moving > 0 {
+		intervals = dev
+	}
 	// v1 兼容线:严格等于 0.2.0 客户端 AppConfig.fromJson 实际解析的键集,不多发一个
 	out := map[string]interface{}{
 		"version":               cfg.Version,
@@ -357,7 +368,7 @@ func (cm *ConfigManager) ClientConfig(deviceID string, fixedLocations []FixedLoc
 	}
 	if protocol >= 2 {
 		out["adaptive"] = cfg.Adaptive
-		out["intervals"] = cfg.Intervals
+		out["intervals"] = intervals
 		out["logLevel"] = logLevel
 		if len(fixedLocations) > 0 {
 			out["fixedLocations"] = fixedLocations

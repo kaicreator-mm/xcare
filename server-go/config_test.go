@@ -138,6 +138,28 @@ func TestMigrateDeviceRefs(t *testing.T) {
 	}
 }
 
+func TestDeviceIntervalsOverride(t *testing.T) {
+	cm := writeCfg(t, map[string]interface{}{
+		"tokens":    map[string]interface{}{"admin": "A", "ingest": []string{"I"}},
+		"intervals": map[string]interface{}{"moving": 1, "fixedLocationDay": 1, "fixedLocationNight": 1, "normal": 1},
+		"deviceIntervals": map[string]interface{}{
+			"prod-dev": map[string]interface{}{"moving": 1, "fixedLocationDay": 30, "fixedLocationNight": 120, "normal": 15},
+		},
+	})
+	// 测试设备吃全局 1/1/1/1
+	out, _ := cm.ClientConfig("test-dev", nil, 2)
+	iv := out["intervals"].(IntervalsConfig)
+	if iv.Normal != 1 {
+		t.Fatalf("global intervals leaked: %+v", iv)
+	}
+	// 非测试设备被钉回生产档
+	out2, _ := cm.ClientConfig("prod-dev", nil, 2)
+	iv2 := out2["intervals"].(IntervalsConfig)
+	if iv2.Normal != 15 || iv2.FixedLocationNight != 120 {
+		t.Fatalf("device intervals override failed: %+v", iv2)
+	}
+}
+
 func containsStr(h, n string) bool {
 	for i := 0; i+len(n) <= len(h); i++ {
 		if h[i:i+len(n)] == n {
