@@ -15,7 +15,9 @@ class UploaderAckTest {
             1,
         ) as UploadResult.Success
         assertFalse(result.recordsAccepted)
+        assertTrue(result.recordsAckPresent)
         assertFalse(result.logsAccepted)
+        assertTrue(result.logsAckPresent)
     }
 
     @Test
@@ -26,7 +28,35 @@ class UploaderAckTest {
             1,
         ) as UploadResult.Success
         assertTrue(result.recordsAccepted)
+        assertTrue(result.recordsAckPresent)
         assertTrue(result.logsAccepted)
+        assertTrue(result.logsAckPresent)
+    }
+
+    @Test
+    fun missingOrIncompletePointAcknowledgementFailsClosed() {
+        assertTrue(
+            uploader.parseResponse(200, """{"ok":true,"rejected":0}""", 1) is UploadResult.Failure
+        )
+        assertTrue(
+            uploader.parseResponse(200, """{"ok":true,"accepted":1,"rejected":0}""", 2) is UploadResult.Failure
+        )
+        assertTrue(
+            uploader.parseResponse(200, """{"ok":true,"accepted":2,"rejected":0}""", 1) is UploadResult.Failure
+        )
+    }
+
+    @Test
+    fun missingOptionalAckFieldsAreNotTreatedAsAccepted() {
+        val result = uploader.parseResponse(
+            200,
+            """{"ok":true,"accepted":0,"rejected":0}""",
+            0,
+        ) as UploadResult.Success
+        assertFalse(result.recordsAccepted)
+        assertFalse(result.recordsAckPresent)
+        assertFalse(result.logsAccepted)
+        assertFalse(result.logsAckPresent)
     }
 
     @Test
