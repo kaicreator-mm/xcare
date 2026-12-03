@@ -14,8 +14,9 @@ import java.net.URL
 
 internal sealed interface UploadResult {
     /**
-     * [rejected]=服务器判定为无效而丢弃的定位条数;[recordsAccepted]=服务器是否已接收并存储其它插件的记录
-     * (老版本服务器不认识 records,返回 false,记录留在本地下次再传);[app]=服务器发布的宿主更新;[plugins]=可下发的插件清单
+     * [rejected] 是服务端拒绝的定位条数；[recordsAccepted]/[logsAccepted] 表示服务端是否实际持久化。
+     * AckPresent 字段用于兼容未返回可选 ACK 的旧协议响应：缺失时保留本地数据，不推进游标；
+     * 显式 false 表示本次持久化失败并触发退避重试。
      */
     data class Success(
         val accepted: Int,
