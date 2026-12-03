@@ -32,11 +32,7 @@ internal object RuntimeState {
         if (!input.hasLocationPermission) return RuntimeStatus.PERMISSION_REQUIRED
         if (!input.hasBackgroundLocation || !input.exactAlarmAllowed) return RuntimeStatus.DEGRADED
         if (input.serviceRunning) {
-            return if (
-                !input.serviceForeground ||
-                !input.hasBackgroundLocation ||
-                !input.exactAlarmAllowed
-            ) RuntimeStatus.DEGRADED else RuntimeStatus.RUNNING
+            return if (!input.serviceForeground) RuntimeStatus.DEGRADED else RuntimeStatus.RUNNING
         }
         if (!input.lastStartFailure.isNullOrBlank()) return RuntimeStatus.DEGRADED
         if (input.lastServiceHeartbeatAt > 0L || input.lastServiceStartAt > 0L) {
