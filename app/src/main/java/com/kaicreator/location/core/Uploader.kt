@@ -22,7 +22,9 @@ internal sealed interface UploadResult {
         val rejected: Int,
         val config: AppConfig?,
         val recordsAccepted: Boolean,
-        val logsAccepted: Boolean = false,
+        val recordsAckPresent: Boolean,
+        val logsAccepted: Boolean,
+        val logsAckPresent: Boolean,
         val app: UpdateInfo?,
         val plugins: List<RemotePlugin>,
         /** 服务器确认已完成归并的旧设备 ID(v2) */
@@ -154,12 +156,19 @@ internal class Uploader(private val url: String, private val token: String) {
         val merged = obj.optJSONArray("mergedDevices")?.let { arr ->
             (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
         } ?: emptyList()
+        val accepted = obj.optInt("accepted", -1)
+        val rejected = obj.optInt("rejected", -1)
+        if (!SyncBatchAck.pointsComplete(sent, accepted, rejected)) {
+            return UploadResult.Failure("incomplete point acknowledgement")
+        }
         return UploadResult.Success(
-            accepted = obj.optInt("accepted", sent),
-            rejected = obj.optInt("rejected", 0),
+            accepted = accepted,
+            rejected = rejected,
             config = AppConfig.fromJson(obj.optJSONObject("config")),
             recordsAccepted = obj.optBoolean("recordsAccepted", false),
+            recordsAckPresent = obj.has("recordsAccepted"),
             logsAccepted = obj.optBoolean("logsAccepted", false),
+            logsAckPresent = obj.has("logsAccepted"),
             app = UpdateInfo.fromJson(obj.optJSONObject("app")),
             plugins = RemotePlugin.parseAll(obj.optJSONArray("plugins")),
             mergedDevices = merged,
