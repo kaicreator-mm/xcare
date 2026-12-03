@@ -141,7 +141,7 @@ class TrackerService : Service() {
         prefs.lastServiceHeartbeatAt = System.currentTimeMillis()
         L.i("onStart action=${intent?.action ?: "sticky-restart"}")
         when (intent?.action) {
-            ACTION_STOP -> worker.execute {
+            ACTION_STOP -> enqueueWorker {
                 prefs.userStopped = true
                 prefs.trackingEnabled = false
                 Scheduler.cancel(this)
@@ -151,23 +151,23 @@ class TrackerService : Service() {
                 stopSelf()
             }
 
-            ACTION_TICK -> worker.execute { tick() }
+            ACTION_TICK -> enqueueWorker { tick() }
 
-            ACTION_SAMPLE_NOW -> worker.execute {
+            ACTION_SAMPLE_NOW -> enqueueWorker {
                 collection.collect(prefs.config, dueOnly = false)
                 finishIfIdle()
             }
 
-            ACTION_UPLOAD_NOW -> worker.execute {
+            ACTION_UPLOAD_NOW -> enqueueWorker {
                 prefs.failCount = 0
                 flush(force = true)
                 finishIfIdle()
             }
 
-            ACTION_RESCHEDULE -> worker.execute { if (prefs.trackingEnabled) scheduleNext() }
+            ACTION_RESCHEDULE -> enqueueWorker { if (prefs.trackingEnabled) scheduleNext() }
 
             // ACTION_START,以及进程被杀后系统按 START_STICKY 重启(intent 为 null)
-            else -> worker.execute { if (prefs.trackingEnabled) tick() else stopSelf() }
+            else -> enqueueWorker { if (prefs.trackingEnabled) tick() else stopSelf() }
         }
         return START_STICKY
     }
@@ -329,7 +329,7 @@ class TrackerService : Service() {
             if (!prefs.highFrequency) {
                 lastStepTickAt = now
                 L.i("motion probe: steps detected -> tick now")
-                worker.execute { tick() }
+                enqueueWorker { tick() }
             }
         }
 
@@ -349,7 +349,7 @@ class TrackerService : Service() {
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     // 换了网络:之前的失败退避清零,马上补传一次
-                    worker.execute {
+                    enqueueWorker {
                         if (prefs.failCount > 0) {
                             prefs.failCount = 0
                             prefs.nextAttemptAt = 0
@@ -360,7 +360,7 @@ class TrackerService : Service() {
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                     if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                        worker.execute { flush(force = false) }
+                        enqueueWorker { flush(force = false) }
                     }
                 }
             }
