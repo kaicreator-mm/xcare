@@ -11,8 +11,8 @@
         <option value="168">最近 7 天</option>
       </select>
       <select class="field" v-model="mapType" @change="switchMapType">
-        <option value="leaflet">Leaflet (OpenStreetMap)</option>
         <option value="google">Google Maps</option>
+        <option value="leaflet">Leaflet (OpenStreetMap)</option>
       </select>
       <button class="btn btn--sm" :disabled="!lastTrajectoryBounds" @click="fitTrajectory">适配轨迹</button>
       <span class="spacer"></span>
@@ -104,7 +104,8 @@ const mapEl = ref(null)
 const devices = ref([])
 const selectedDevice = ref('')
 const trajectoryHours = ref('24')
-const mapType = ref(localStorage.getItem('map_type') || 'leaflet')
+// 默认 Google Maps(未配置 key 时 initMap 仍会兜底回退 Leaflet);历史选择优先
+const mapType = ref(localStorage.getItem('map_type') || 'google')
 // 密钥来自 web/.env(VITE_GOOGLE_MAPS_KEY),不入库;未配置时自动回退 Leaflet
 const googleMapsApiKey = ref(import.meta.env.VITE_GOOGLE_MAPS_KEY || '')
 
