@@ -17,7 +17,7 @@ class Prefs private constructor(private val db: Db, private val context: Context
 
     init {
         // 迁移并清除旧版写入 Device Protected Storage 的凭据；解锁前只需要 trackingEnabled。
-        BootStore.clearCredentials(context)
+        BootStore.clearLegacyMirroredData(context)
     }
 
     companion object {
