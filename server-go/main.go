@@ -277,7 +277,7 @@ func (s *Server) handleReport(c *gin.Context) {
 	}
 
 	// 获取插件清单（灰度发布）
-	plugins := s.pm.ListOffers(req.DeviceID)
+	plugins := s.pm.ListOffers(req.DeviceID, req.V)
 
 	// 获取应用发布信息
 	app := s.getAppRelease()

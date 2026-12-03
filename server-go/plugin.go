@@ -31,8 +31,11 @@ func NewPluginManager(root string, cm *ConfigManager, store *Store) *PluginManag
 	return &PluginManager{root: root, cm: cm, store: store}
 }
 
-// ListOffers 根据设备 ID 过滤插件清单（灰度发布）
-func (pm *PluginManager) ListOffers(deviceID string) []PluginOffer {
+// ListOffers 按设备与协议版本过滤插件清单。
+// protocol>=2(0.3.0+):走主线——只发 rollout.Version,testing 阶段按 targetDevices 灰度;
+// protocol==1(0.2.0 兼容线):只发 rollout.CompatVersion(设计性冻结基线,不受 target/阶段约束),
+// 未配置 compatVersion 的插件对 v1 设备完全不下发。
+func (pm *PluginManager) ListOffers(deviceID string, protocol int) []PluginOffer {
 	offers := []PluginOffer{}
 	pluginDir := filepath.Join(pm.root, "plugins")
 	if _, err := os.Stat(pluginDir); os.IsNotExist(err) {
@@ -71,26 +74,34 @@ func (pm *PluginManager) ListOffers(deviceID string) []PluginOffer {
 			continue
 		}
 
-		// 灰度发布:凡在 pluginRollout 声明过的插件,**只下发声明版本的文件**——
-		// 其余版本(含遗留旧 spk)一律跳过,防止升级 rollout 后旧文件全员逃逸下发
-		if rollout, ok := cfg.PluginRollout[name]; ok {
-			if rollout.Version != version {
-				continue
-			}
-			if rollout.RolloutStage == "testing" && len(rollout.TargetDevices) > 0 {
-				// 灰度验证中:只对指定设备可见
+		// 按协议线选目标版本
+		rollout, declared := cfg.PluginRollout[name]
+		if !declared {
+			// 未声明的插件:单一轨道,两线照常下发(行为与历史一致)
+		} else {
+			targetVersion := rollout.Version
+			if protocol < 2 {
+				// v1 兼容线:固定吃 compatVersion,主线升级永远不影响它
+				if rollout.CompatVersion <= 0 {
+					continue
+				}
+				targetVersion = rollout.CompatVersion
+			} else if rollout.RolloutStage == "testing" && len(rollout.TargetDevices) > 0 {
+				// 主线灰度验证:仅 target 设备可见声明版本
 				found := false
-				for _, target := range rollout.TargetDevices {
-					if deviceID == target {
+				for _, t := range rollout.TargetDevices {
+					if deviceID == t {
 						found = true
 						break
 					}
 				}
 				if !found {
-					continue // 跳过,不对其它设备可见
+					continue
 				}
 			}
-			// released 阶段:声明版本对所有设备可见
+			if version != targetVersion {
+				continue // 其余版本(遗留旧包)一律不下发
+			}
 		}
 
 		// 计算 SHA-256

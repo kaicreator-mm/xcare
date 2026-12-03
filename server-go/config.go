@@ -66,6 +66,9 @@ type PluginRollout struct {
 	Version       int      `json:"version"`
 	TargetDevices []string `json:"targetDevices"`
 	RolloutStage  string   `json:"rolloutStage"` // testing / released
+	// CompatVersion:v1 协议(0.2.0 兼容线)设备的固定下发版本——设计性冻结,
+	// 与主线版本演进完全解耦;0 = v1 设备不下发该插件。
+	CompatVersion int `json:"compatVersion,omitempty"`
 }
 
 // AdaptiveConfig 自适应采集参数
