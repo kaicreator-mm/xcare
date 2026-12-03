@@ -131,6 +131,12 @@ func NewStore(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 写并发硬化:单连接串行化 Go 侧写入 + 5s busy 等待外部写者(运维脚本/备份),
+	// 否则并发上报撞上 busy_timeout=0 直接 SQLITE_BUSY(实测出现过一次)
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		return nil, err
+	}
 	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
 		return nil, err
 	}
