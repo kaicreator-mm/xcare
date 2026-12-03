@@ -22,7 +22,7 @@ class BootReceiver : BroadcastReceiver() {
         runCatching { L.attach(context.filesDir) }
         val action = intent.action ?: return
         // 在 Direct Boot 阶段也清除旧版本遗留的设备 ID/服务器地址/令牌镜像；这里只保留 enabled。
-        BootStore.clearCredentials(context)
+        BootStore.clearLegacyMirroredData(context)
         val now = System.currentTimeMillis()
         if (action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {
             L.i("LOCKED_BOOT received; enabled=${BootStore.trackingEnabled(context)} (resume after unlock)")
