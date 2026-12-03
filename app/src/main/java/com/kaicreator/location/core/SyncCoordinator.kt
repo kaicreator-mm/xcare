@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Build
 import com.kaicreator.location.data.Db
 import com.kaicreator.location.plugin.PluginManager
-import java.util.concurrent.locks.ReentrantLock
 
 internal enum class SyncOutcome {
     SUCCESS,
@@ -21,7 +20,7 @@ internal enum class SyncOutcome {
  * Service 与 Worker 在同一应用进程内通过单一 gate 串行化，避免并发重复发送同一批次。
  */
 internal object SyncCoordinator {
-    private val gate = ReentrantLock()
+    private val gate = SyncGate()
     private const val BATCH_SIZE = 500
     private const val MAX_ROUNDS = 10
     private const val LOG_BUDGET_BYTES = 36_000
@@ -42,7 +41,7 @@ internal object SyncCoordinator {
         pluginManager: PluginManager? = null,
         onConfigApplied: ((AppConfig) -> Unit)? = null,
     ): SyncOutcome {
-        if (!gate.tryLock()) return SyncOutcome.BUSY
+        if (!gate.tryEnter()) return SyncOutcome.BUSY
         try {
             val app = context.applicationContext
             val prefs = Prefs.get(app)
@@ -91,7 +90,7 @@ internal object SyncCoordinator {
                     }
 
                     is UploadResult.Success -> {
-                        if (result.accepted + result.rejected < points.size) {
+                        if (!SyncBatchAck.pointsComplete(points.size, result.accepted, result.rejected)) {
                             recordFailure(prefs, "incomplete point acknowledgement")
                             L.w("sync response did not acknowledge the complete point batch")
                             return SyncOutcome.RETRY
@@ -158,7 +157,7 @@ internal object SyncCoordinator {
             L.w("sync coordinator failed", e)
             return SyncOutcome.RETRY
         } finally {
-            gate.unlock()
+            gate.leave()
         }
     }
 
