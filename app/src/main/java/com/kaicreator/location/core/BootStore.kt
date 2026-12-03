@@ -42,7 +42,7 @@ internal object BootStore {
     }
 
     /** 旧版本曾把服务器地址和令牌镜像到 DP；锁屏前启动只需要 enabled，清除多余凭据。 */
-    fun clearCredentials(context: Context) {
+    fun clearLegacyMirroredData(context: Context) {
         val p = prefs(context) ?: return
         try {
             p.edit().remove(KEY_DEVICE_ID).remove(KEY_SERVER_URL).remove(KEY_TOKEN).apply()
