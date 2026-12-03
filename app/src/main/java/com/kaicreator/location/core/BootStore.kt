@@ -19,7 +19,7 @@ internal object BootStore {
     private fun prefs(context: Context): SharedPreferences? = try {
         context.createDeviceProtectedStorageContext().getSharedPreferences(NAME, Context.MODE_PRIVATE)
     } catch (e: Exception) {
-        L.w("boot storage unavailable", t)
+        L.w("boot storage unavailable", e)
         null
     }
 
@@ -46,7 +46,7 @@ internal object BootStore {
         val p = prefs(context) ?: return
         try {
             p.edit().remove(KEY_SERVER_URL).remove(KEY_TOKEN).apply()
-        } catch (t: Throwable) {
+        } catch (e: Exception) {
             L.w("boot store credential migration failed", e)
         }
     }
