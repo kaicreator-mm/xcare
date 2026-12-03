@@ -65,14 +65,14 @@ internal object SyncCoordinator {
             val legacy = prefs.legacyDeviceIds()
             var rounds = 0
             var handledControlPlane = false
-            var recordsSupported: Boolean? = null
+            var recordsAcceptedThisRun = true
             var explicitAckFailure = false
             var sentAny = false
 
             while (rounds++ < MAX_ROUNDS) {
                 if (applyControlPlane && !shouldContinue()) break
                 val points = db.pending(BATCH_SIZE)
-                val records = if (recordsSupported == false) emptyList() else db.pendingRecords(BATCH_SIZE)
+                val records = if (recordsAcceptedThisRun) db.pendingRecords(BATCH_SIZE) else emptyList()
                 val logsJson = if (rounds == 1 && logEntries.isNotEmpty()) L.toJsonArray(logEntries) else null
                 val forcedEmptyReport = force && rounds == 1
                 if (points.isEmpty() && records.isEmpty() && logsJson == null && !forcedEmptyReport) break
@@ -101,7 +101,7 @@ internal object SyncCoordinator {
 
                         val doneAt = System.currentTimeMillis()
                         if (points.isNotEmpty()) db.markSynced(points.map { it.ts }, doneAt)
-                        recordsSupported = result.recordsAccepted
+                        recordsAcceptedThisRun = result.recordsAccepted
                         if (SyncAckPolicy.retryRecords(records.size, result.recordsAckPresent, result.recordsAccepted)) {
                             explicitAckFailure = true
                         }
