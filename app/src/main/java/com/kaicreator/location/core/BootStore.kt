@@ -12,9 +12,9 @@ internal object BootStore {
     private const val NAME = "boot-state"
 
     const val KEY_ENABLED = "enabled"
-    const val KEY_DEVICE_ID = "device_id"
-    const val KEY_SERVER_URL = "server_url"
-    const val KEY_TOKEN = "token"
+    private const val KEY_DEVICE_ID = "device_id"
+    private const val KEY_SERVER_URL = "server_url"
+    private const val KEY_TOKEN = "token"
 
     private fun prefs(context: Context): SharedPreferences? = try {
         context.createDeviceProtectedStorageContext().getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -45,7 +45,7 @@ internal object BootStore {
     fun clearCredentials(context: Context) {
         val p = prefs(context) ?: return
         try {
-            p.edit().remove(KEY_SERVER_URL).remove(KEY_TOKEN).apply()
+            p.edit().remove(KEY_DEVICE_ID).remove(KEY_SERVER_URL).remove(KEY_TOKEN).apply()
         } catch (e: Exception) {
             L.w("boot store credential migration failed", e)
         }
