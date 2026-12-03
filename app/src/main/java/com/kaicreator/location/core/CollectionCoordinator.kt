@@ -19,6 +19,7 @@ internal class CollectionCoordinator(
     private val prefs: Prefs,
     private val db: Db,
     private val pluginManager: PluginManager,
+    private val shouldContinue: () -> Boolean,
     private val acquireWakeLock: (Long) -> Unit,
     private val releaseWakeLock: () -> Unit,
 ) {
@@ -37,10 +38,11 @@ internal class CollectionCoordinator(
         dueOnly: Boolean = true,
         tickStart: Long = System.currentTimeMillis(),
     ) {
-        if (!pluginManager.isInitialized) return
+        if (!pluginManager.isInitialized || !shouldContinue()) return
         acquireWakeLock(cfg.fixTimeoutSec * 1000L + WAKE_MARGIN_MS)
         try {
             for (plugin in pluginManager.plugins()) {
+                if (!shouldContinue()) break
                 if (!cfg.pluginEnabled(plugin.name)) continue
                 if (dueOnly && !isDue(plugin.name, cfg, tickStart)) continue
                 val records = try {
@@ -67,6 +69,7 @@ internal class CollectionCoordinator(
     }
 
     fun purgeOld(cfg: AppConfig) {
+        if (!shouldContinue()) return
         val before = if (cfg.retentionDays <= 0) Long.MAX_VALUE
             else System.currentTimeMillis() - cfg.retentionDays * 86_400_000L
         val count = db.purgeUploaded(before) + db.purgeSyncedRecords(before)
