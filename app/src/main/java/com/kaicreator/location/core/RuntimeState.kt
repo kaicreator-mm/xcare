@@ -30,6 +30,7 @@ internal object RuntimeState {
             return if (input.userStopped) RuntimeStatus.USER_STOPPED else RuntimeStatus.DISABLED
         }
         if (!input.hasLocationPermission) return RuntimeStatus.PERMISSION_REQUIRED
+        if (!input.hasBackgroundLocation || !input.exactAlarmAllowed) return RuntimeStatus.DEGRADED
         if (input.serviceRunning) {
             return if (
                 !input.serviceForeground ||
