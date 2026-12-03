@@ -17,8 +17,10 @@ OUT="app/src/main/assets/plugins"
 [ -f "$KEY" ] || { echo "缺少插件签名私钥 $KEY(首次用 java tools/PluginTool.java keygen signing 生成)"; exit 1; }
 
 # 插件名  版本  采集器实现类
+# compat-0.2.0 分支:必须与线上实际下发版本一致——0.2.0 设备当前运行 location v4
+# (AdaptiveLocationCollector,插件自调度版;v3 因 Android13 receiver 导出标志缺陷被回滚,勿回退)
 PLUGINS=(
-  "location 1 com.kaicreator.location.plugin.location.LocationCollector"
+  "location 4 com.kaicreator.location.plugin.location.AdaptiveLocationCollector"
   "device   1 com.kaicreator.location.plugin.device.DeviceCollector"
   "cellwifi 1 com.kaicreator.location.plugin.cellwifi.CellWifiCollector"
   "sensor   1 com.kaicreator.location.plugin.sensor.SensorCollector"
