@@ -119,6 +119,9 @@ func TestReportV1ResponseShapeLocked(t *testing.T) {
 	if logs != 0 {
 		t.Fatalf("v1 logs must not be stored, got %d", logs)
 	}
+	if resp.LogsAccepted != nil {
+		t.Fatalf("v1 response must not add logsAccepted: %v", *resp.LogsAccepted)
+	}
 }
 
 func TestReportV2FullPipeline(t *testing.T) {
@@ -143,6 +146,12 @@ func TestReportV2FullPipeline(t *testing.T) {
 	json.Unmarshal(w.Body.Bytes(), &resp)
 	if len(resp.MergedDevices) != 1 || resp.MergedDevices[0] != "legacy-uuid" {
 		t.Fatalf("mergedDevices=%v", resp.MergedDevices)
+	}
+	if !resp.RecordsAccepted {
+		t.Fatal("recordsAccepted=false for successfully stored plugin record")
+	}
+	if resp.LogsAccepted == nil || !*resp.LogsAccepted {
+		t.Fatal("logsAccepted must be true after successful v2 log insert")
 	}
 	for _, k := range []string{"adaptive", "intervals", "logLevel"} {
 		if _, ok := resp.Config[k]; !ok {

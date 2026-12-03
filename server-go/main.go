@@ -73,6 +73,7 @@ type ReportResponse struct {
 	Config          map[string]interface{} `json:"config"`
 	App             *AppRelease            `json:"app"`
 	RecordsAccepted bool                   `json:"recordsAccepted"`
+	LogsAccepted    *bool                  `json:"logsAccepted,omitempty"`
 	Plugins         []PluginOffer          `json:"plugins"`
 	MergedDevices   []string               `json:"mergedDevices,omitempty"` // 确认归并完成的旧 ID
 }
@@ -231,16 +232,20 @@ func (s *Server) handleReport(c *gin.Context) {
 		return
 	}
 
-	// 存储插件记录
+	// 存储插件记录；失败时明确返回 false，客户端不得推进本地 ACK。
+	recordsAccepted := true
 	if len(req.Records) > 0 {
 		if err := s.store.IngestRecords(req.Records); err != nil {
+			recordsAccepted = false
 			log.Printf("ingest records error: %v", err)
 		}
 	}
 
-	// 应用日志增量入库(v2+;失败非致命,客户端游标未收到即下次重发)
+	// 应用日志增量入库(v2+);只有成功入库才允许客户端推进日志游标。
+	logsAccepted := true
 	if req.V >= 2 && len(req.Logs) > 0 {
 		if _, err := s.store.InsertLogs(req.DeviceID, req.Logs, now); err != nil {
+			logsAccepted = false
 			log.Printf("insert logs error: %v", err)
 		}
 	}
@@ -284,6 +289,10 @@ func (s *Server) handleReport(c *gin.Context) {
 
 	log.Printf("report device=%s proto=%d points=%d new=%d logs=%d config_version=%d", req.DeviceID, req.V, len(points), fresh, len(req.Logs), req.ConfigVersion)
 
+	var logsAcceptedResponse *bool
+	if req.V >= 2 {
+		logsAcceptedResponse = &logsAccepted
+	}
 	c.JSON(http.StatusOK, ReportResponse{
 		OK:              true,
 		Accepted:        len(points),
@@ -291,7 +300,8 @@ func (s *Server) handleReport(c *gin.Context) {
 		ServerTime:      now,
 		Config:          clientCfg,
 		App:             app,
-		RecordsAccepted: true,
+		RecordsAccepted: recordsAccepted,
+		LogsAccepted:    logsAcceptedResponse,
 		Plugins:         plugins,
 		MergedDevices:   mergedDevices,
 	})

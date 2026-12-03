@@ -5,23 +5,32 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.kaicreator.location.core.L
 import com.kaicreator.location.core.Prefs
-import com.kaicreator.location.service.TrackerService
+import com.kaicreator.location.core.ProcessExitDiagnostics
+import com.kaicreator.location.core.SyncCoordinator
+import com.kaicreator.location.core.SyncOutcome
 
 /**
- * 带 CONNECTED 约束的一次性上传通道:离线时系统排队,联网即执行;
- * 实际上报仍由服务的工作线程完成(复用退避/配置/插件同步逻辑),这里只负责"时机"。
+ * 独立数据同步通道：只发送已经写入 SQLite 的数据，不启动定位类型前台服务。
+ * WorkManager 自身负责执行期间的任务持有和网络 CONNECTED 约束。
  */
 class UploadWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
 
     override fun doWork(): Result {
-        L.attach(applicationContext.filesDir)
-        val prefs = Prefs.get(applicationContext)
-        if (!prefs.trackingEnabled) return Result.success()
-        return if (TrackerService.start(applicationContext, TrackerService.ACTION_UPLOAD_NOW)) {
-            L.i("upload worker: delegated to service")
-            Result.success()
-        } else {
-            L.w("upload worker: service not startable, retry later")
+        val app = applicationContext
+        L.attach(app.filesDir)
+        return try {
+            val prefs = Prefs.get(app)
+            ProcessExitDiagnostics.capture(app, prefs)
+            if (!prefs.trackingEnabled) return Result.success()
+            when (SyncCoordinator.run(app, force = false, applyControlPlane = false)) {
+                SyncOutcome.SUCCESS, SyncOutcome.NO_WORK -> Result.success()
+                SyncOutcome.OFFLINE, SyncOutcome.RETRY, SyncOutcome.BUSY -> {
+                    L.w("upload worker: data sync deferred; outcome will retry")
+                    Result.retry()
+                }
+            }
+        } catch (e: Exception) {
+            L.w("upload worker failed before sync completed", e)
             Result.retry()
         }
     }

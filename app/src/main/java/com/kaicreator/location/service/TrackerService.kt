@@ -19,32 +19,22 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import com.kaicreator.location.R
-import com.kaicreator.location.contract.HostApi
-import com.kaicreator.location.core.Adaptive
-import com.kaicreator.location.core.AdaptiveSnapshot
 import com.kaicreator.location.core.AppConfig
-import com.kaicreator.location.core.AppUpdate
 import com.kaicreator.location.core.Fmt
 import com.kaicreator.location.core.L
-import com.kaicreator.location.core.Net
 import com.kaicreator.location.core.Perms
 import com.kaicreator.location.core.Plan
+import com.kaicreator.location.core.CollectionCoordinator
+import com.kaicreator.location.core.ProcessExitDiagnostics
+import com.kaicreator.location.core.SyncCoordinator
+import com.kaicreator.location.core.SyncOutcome
 import com.kaicreator.location.core.PowerSnap
-import com.kaicreator.location.core.PowerTier
 import com.kaicreator.location.core.Prefs
 import com.kaicreator.location.core.Scheduler
-import com.kaicreator.location.core.Uploader
-import com.kaicreator.location.core.UploadResult
 import com.kaicreator.location.work.Schedule
 import com.kaicreator.location.data.Db
-import com.kaicreator.location.data.StoredRecord
-import com.kaicreator.location.data.LocationPoint
 import com.kaicreator.location.plugin.PluginManager
-import com.kaicreator.location.plugin.PluginRecord
 import com.kaicreator.location.ui.MainActivity
-import org.json.JSONArray
-import org.json.JSONException
-import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
@@ -63,6 +53,7 @@ class TrackerService : Service() {
     private lateinit var prefs: Prefs
     private lateinit var db: Db
     private lateinit var pluginManager: PluginManager
+    private lateinit var collection: CollectionCoordinator
     private val worker = Executors.newSingleThreadExecutor()
     private var wakeLock: PowerManager.WakeLock? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
@@ -80,6 +71,18 @@ class TrackerService : Service() {
         prefs = Prefs.get(this)
         db = Db.get(this)
         pluginManager = PluginManager(this, prefs)
+        collection = CollectionCoordinator(
+            applicationContext,
+            prefs,
+            db,
+            pluginManager,
+            ::acquireWakeLock,
+            ::releaseWakeLock,
+        )
+        ProcessExitDiagnostics.capture(this, prefs)
+        prefs.lastServiceStartAt = System.currentTimeMillis()
+        prefs.lastServiceHeartbeatAt = prefs.lastServiceStartAt
+        prefs.lastStartFailure = null
         isRunning = true
         // 排在最前面:后面的任务都排在它后面,拿到的都是已初始化的插件管理器
         worker.execute {
@@ -97,9 +100,16 @@ class TrackerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!prefs.trackingEnabled && prefs.userStopped && intent?.action != ACTION_UPLOAD_NOW) {
+            L.i("user stop recorded; refusing automatic service restart")
+            Scheduler.cancel(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (!Perms.hasLocation(this)) {
             // 定位权限已被收回:无法再以定位类型前台运行。收掉闹钟静默退出,等用户重新授权。
             L.w("location permission missing; stopping")
+            prefs.lastStartFailure = "location_permission_missing"
             Scheduler.cancel(this)
             stopSelf()
             return START_NOT_STICKY
@@ -114,9 +124,11 @@ class TrackerService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        prefs.lastServiceHeartbeatAt = System.currentTimeMillis()
         L.i("onStart action=${intent?.action ?: "sticky-restart"}")
         when (intent?.action) {
             ACTION_STOP -> worker.execute {
+                prefs.userStopped = true
                 prefs.trackingEnabled = false
                 Scheduler.cancel(this)
                 Schedule.cancelAll(this)
@@ -128,7 +140,7 @@ class TrackerService : Service() {
             ACTION_TICK -> worker.execute { tick() }
 
             ACTION_SAMPLE_NOW -> worker.execute {
-                collect(prefs.config, dueOnly = false)
+                collection.collect(prefs.config, dueOnly = false)
                 finishIfIdle()
             }
 
@@ -148,6 +160,7 @@ class TrackerService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        isForegroundActive = false
         synchronized(notifLock) {
             stopping = true
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -176,122 +189,18 @@ class TrackerService : Service() {
             return
         }
         val tickStart = System.currentTimeMillis()
+        prefs.lastServiceHeartbeatAt = tickStart
         scheduleNext()
         try {
-            collect(prefs.config, dueOnly = true, tickStart = tickStart)
+            collection.collect(prefs.config, dueOnly = true, tickStart = tickStart)
             flush(force = false)
-            purgeOld(prefs.config)
+            collection.purgeOld(prefs.config)
         } catch (e: Exception) {
             L.w("tick failed", e)
         } finally {
             updateNotification()
             scheduleNext()
         }
-    }
-
-    /** 是否到了某个插件该采一次的时候。定位以 [tickStart] 为周期起点,避免服务被重复拉起时密集采样。 */
-    private fun isDue(name: String, cfg: AppConfig, now: Long): Boolean =
-        if (name == LOCATION) Plan.shouldTick(prefs.lastTickAt, effectiveIntervalSec(cfg), now)
-        else pluginManager.isDue(name, cfg, now)
-
-    /** 当前模式的有效定位采集间隔(秒):高频=服务器 intervals.moving;静止=idleIntervalMin;自适应关闭回落全局记录周期 */
-    private fun effectiveIntervalSec(cfg: AppConfig): Int = when {
-        !cfg.adaptive.enabled -> cfg.recordIntervalSec
-        prefs.highFrequency -> cfg.intervals.moving * 60
-        else -> prefs.idleIntervalMin * 60
-    }
-
-    /**
-     * 让到期的插件各采一次并落库。[dueOnly]=false 时无视周期全部采一次(手动触发)。
-     * 定位插件产出的进位置表,其它插件产出的进通用记录表。
-     */
-    private fun collect(cfg: AppConfig, dueOnly: Boolean = true, tickStart: Long = System.currentTimeMillis()) {
-        if (!pluginManager.isInitialized) return
-        acquireWakeLock(cfg.fixTimeoutSec * 1000L + WAKE_MARGIN_MS)
-        try {
-            for (plugin in pluginManager.plugins()) {
-                if (!cfg.pluginEnabled(plugin.name)) continue
-                if (dueOnly && !isDue(plugin.name, cfg, tickStart)) continue
-                val records = try {
-                    pluginManager.collect(plugin, PluginHostApi(plugin.name, cfg))
-                } catch (e: Exception) {
-                    L.w("plugin ${plugin.name} crashed the host worker", e)
-                    emptyList()
-                }
-                store(plugin.name, records)
-                if (plugin.name == LOCATION) {
-                    if (dueOnly) prefs.lastTickAt = tickStart
-                    if (records.isNotEmpty()) {
-                        prefs.lastRecordAt = System.currentTimeMillis()
-                        prefs.lastFixFailAt = 0
-                        updateAdaptive(cfg, records.last())
-                    } else {
-                        prefs.lastFixFailAt = System.currentTimeMillis()
-                    }
-                }
-            }
-        } finally {
-            releaseWakeLock()
-        }
-    }
-
-    private fun store(pluginName: String, records: List<PluginRecord>) {
-        if (records.isEmpty()) return
-        if (pluginName == LOCATION) {
-            for (r in records) {
-                val point = toLocationPoint(r) ?: continue
-                db.insertPoint(point)
-            }
-        } else {
-            db.insertRecords(records.map { StoredRecord(it.plugin, it.ts, it.data) })
-        }
-    }
-
-    /** 定位插件产出的记录转成位置表的结构;字段不对就丢这一条并记日志 */
-    private fun toLocationPoint(r: PluginRecord): LocationPoint? = try {
-        val d = JSONObject(r.data)
-        LocationPoint(
-            ts = r.ts,
-            lat = d.getDouble("lat"),
-            lon = d.getDouble("lon"),
-            acc = d.optDoubleOrNull("acc")?.toFloat(),
-            alt = d.optDoubleOrNull("alt"),
-            spd = d.optDoubleOrNull("spd")?.toFloat(),
-            brg = d.optDoubleOrNull("brg")?.toFloat(),
-            provider = if (d.isNull("provider")) null else d.optString("provider"),
-        )
-    } catch (e: JSONException) {
-        L.w("location plugin produced an invalid record: $e")
-        null
-    }
-
-    private fun JSONObject.optDoubleOrNull(key: String): Double? = if (isNull(key)) null else optDouble(key)
-
-    /** 宿主暴露给插件的接口:只给 application context、本插件的设置和日志 */
-    private inner class PluginHostApi(private val pluginName: String, private val cfg: AppConfig) : HostApi {
-        override val context: Context get() = applicationContext
-
-        override fun settings(): JSONObject? = try {
-            JSONObject().apply {
-                put("recordIntervalSec", cfg.recordIntervalSec)
-                put("fixTimeoutSec", cfg.fixTimeoutSec)
-                cfg.plugins[pluginName]?.let { put("plugin", it.toJson()) }
-                // location v6 粗测先行:宿主持久化的最近定位 + 服务器 coarse 参数
-                if (pluginName == LOCATION && prefs.lastFixTs > 0) {
-                    put("lastFix", JSONObject()
-                        .put("lat", prefs.lastFixLat)
-                        .put("lon", prefs.lastFixLon)
-                        .put("acc", prefs.lastFixAcc)
-                        .put("ts", prefs.lastFixTs))
-                }
-                put("coarseGateMeters", cfg.adaptive.coarseGateMeters)
-                put("coarseMaxAccMeters", cfg.adaptive.coarseMaxAccMeters)
-            }
-        } catch (e: JSONException) {
-            null
-        }
-
-        override fun log(message: String) = L.i("[$pluginName] $message")
     }
 
     // ---------- 上报 ----------
@@ -302,170 +211,34 @@ class TrackerService : Service() {
      */
     private fun flush(force: Boolean) {
         try {
-            val now = System.currentTimeMillis()
-            if (!force && !Plan.uploadDue(db.pendingCount() + db.pendingRecordCount(), prefs.nextAttemptAt, now)) return
-            if (!Net.online(this)) {
-                L.d("flush: offline, data stays local")
-                // 有积压就排一个带 CONNECTED 约束的上传 job:即使进程随后被杀,
-                // 联网由 JobScheduler 唤醒 UploadWorker——比只靠进程内网络回调更兜底
-                if (db.pendingCount() + db.pendingRecordCount() > 0) Schedule.scheduleUpload(applicationContext)
-                return
-            }
-            val cfg = prefs.config
-            val uploader = Uploader(prefs.serverUrl, prefs.token)
-            // v2 负载:待归并旧设备 ID + 增量日志(游标只随成功前进)
-            val legacy = prefs.legacyDeviceIds()
-            val (logEntries, logMaxSeq) = if (cfg.logLevel == AppConfig.LOG_OFF) emptyList<L.Entry>() to prefs.logCursor
-            else L.readSince(prefs.logCursor, LOG_BUDGET_BYTES, cfg.logLevel)
             acquireWakeLock(WAKE_UPLOAD_MS)
-            try {
-                var rounds = 0
-                var handled = false            // 配置 / 更新 / 插件清单只在第一次成功时处理一次
-                var recordsSupported: Boolean? = null
-                while (rounds++ < MAX_ROUNDS) {
-                    val points = db.pending(BATCH_SIZE)
-                    // 老版本服务器不认识插件记录:本轮不再重发,留在本地等服务器升级
-                    val records = if (recordsSupported == false) emptyList() else db.pendingRecords(BATCH_SIZE)
-                    if (points.isEmpty() && records.isEmpty() && !(force && rounds == 1)) break
-                    val logsJson = if (rounds == 1 && logEntries.isNotEmpty()) L.toJsonArray(logEntries) else null
-                    when (val res = uploader.report(
-                        prefs.deviceId(), deviceName(), points, records, cfg, diagnostics(),
-                        if (rounds == 1) legacy else emptyList(), logsJson,
-                    )) {
-                        is UploadResult.Failure -> {
-                            recordFailure(res.message)
-                            // 交给 WorkManager 的 CONNECTED 约束通道:联网自动重试,不再依赖下一次 tick
-                            Schedule.scheduleUpload(applicationContext)
-                            return
-                        }
-                        is UploadResult.Success -> {
-                            val doneAt = System.currentTimeMillis()
-                            db.markSynced(points.map { it.ts }, doneAt)
-                            recordsSupported = res.recordsAccepted
-                            if (res.recordsAccepted && records.isNotEmpty()) db.markRecordsSynced(records, doneAt)
-                            prefs.nextAttemptAt = Plan.nextAttemptAfterSuccess(doneAt, res.config?.uploadIntervalSec ?: cfg.uploadIntervalSec)
-                            prefs.failCount = 0
-                            prefs.lastUploadOkAt = doneAt
-                            prefs.lastError = null
-                            Schedule.uploadDone(applicationContext)
-                            // 服务器确认收到才推进游标(v1 服务器无这些字段,自然跳过)
-                            if (logsJson != null && logMaxSeq > prefs.logCursor) {
-                                prefs.logCursor = logMaxSeq
-                                L.i("logs shipped: ${logEntries.size} (cursor -> $logMaxSeq)")
-                            }
-                            if (res.mergedDevices.isNotEmpty()) {
-                                prefs.ackMergedDevices(res.mergedDevices)
-                                L.i("legacy devices merged on server: ${res.mergedDevices}")
-                            }
-                            L.i("upload ok: points=${points.size} records=${records.size}" +
-                                if (records.isNotEmpty() && !res.recordsAccepted) " (server did not accept plugin records; kept local)" else "")
-                            if (!handled) {
-                                handled = true
-                                res.config?.let { if (it != cfg) applyConfig(it) }
-                                AppUpdate.onReport(applicationContext, res.app)
-                                if (res.plugins.isNotEmpty()) pluginManager.sync(res.plugins, prefs.serverUrl, prefs.token)
-                            }
-                        }
+            when (SyncCoordinator.run(
+                context = this,
+                force = force,
+                applyControlPlane = true,
+                pluginManager = pluginManager,
+                onConfigApplied = { applyConfig(it) },
+            )) {
+                SyncOutcome.SUCCESS -> Schedule.uploadDone(applicationContext)
+                SyncOutcome.OFFLINE, SyncOutcome.RETRY -> {
+                    if (SyncCoordinator.hasPending(applicationContext)) {
+                        Schedule.scheduleUpload(applicationContext)
                     }
-                    if (points.isEmpty() && records.isEmpty()) break // 空上报只发一次
                 }
-            } finally {
-                releaseWakeLock()
+                SyncOutcome.BUSY -> L.d("sync busy; another path owns the upload gate")
+                SyncOutcome.NO_WORK -> Unit
             }
-        } catch (e: Exception) {
-            recordFailure(e.toString())
-            Schedule.scheduleUpload(applicationContext)
-            L.w("flush error", e)
         } finally {
+            releaseWakeLock()
             updateNotification()
         }
     }
 
-    private fun recordFailure(message: String) {
-        val failCount = prefs.failCount + 1
-        prefs.failCount = failCount
-        prefs.nextAttemptAt = Plan.nextAttemptAfterFailure(System.currentTimeMillis(), failCount)
-        prefs.lastError = message.take(200)
-        L.w("upload failed ($failCount): $message")
-    }
-
-    /** 服务器下发了不同的配置:落库并按新周期重排闹钟 */
     private fun applyConfig(new: AppConfig) {
         prefs.config = new
         L.i("config updated: v${new.version} record=${new.recordIntervalSec}s upload=${new.uploadIntervalSec}s " +
             "fix=${new.fixTimeoutSec}s retention=${new.retentionDays}d plugins=${new.plugins}")
         scheduleNext()
-    }
-
-    /** 随上报带上的设备诊断:设备不正常时服务器上就能看出原因,不用去读手机上的状态页 */
-    private fun diagnostics(): JSONObject? = try {
-        val power = PowerSnap.read(this)
-        JSONObject().apply {
-            put("bgLoc", Perms.hasBackgroundLocation(this@TrackerService))
-            put("battExempt", Perms.ignoringBatteryOptimizations(this@TrackerService))
-            put("notif", Perms.hasNotifications(this@TrackerService))
-            put("phone", Perms.hasPhoneState(this@TrackerService))
-            put("nearby", Perms.hasNearbyDevices(this@TrackerService))
-            put("activity", Perms.hasActivityRecognition(this@TrackerService))
-            put("canInstall", AppUpdate.canInstall(this@TrackerService))
-            put("lastTickAt", prefs.lastTickAt)
-            put("lastFixFailAt", prefs.lastFixFailAt)
-            put("pendingPoints", db.pendingCount())
-            put("pendingRecords", db.pendingRecordCount())
-            put("plugins", if (pluginManager.isInitialized) pluginManager.diagnostics() else JSONArray())
-            // 0.3.0(v2):电量与调度形态
-            put("batteryPct", power.pct)
-            put("charging", power.charging)
-            put("powerSave", power.powerSave)
-            put("tier", if (PowerSnap.tier(power) == PowerTier.LOW) "low" else "normal")
-            put("highFreq", prefs.highFrequency)
-            put("idleDueAt", prefs.idleDueAt)
-            put("logsPending", L.readSince(prefs.logCursor, Int.MAX_VALUE, prefs.config.logLevel).first.size)
-        }
-    } catch (e: JSONException) {
-        null
-    }
-
-    private fun purgeOld(cfg: AppConfig) {
-        val before = if (cfg.retentionDays <= 0) Long.MAX_VALUE else System.currentTimeMillis() - cfg.retentionDays * 86_400_000L
-        val n = db.purgeUploaded(before) + db.purgeSyncedRecords(before)
-        if (n > 0) L.i("purged $n uploaded records")
-    }
-
-    /**
-     * 用最新定位跑一遍状态机,落库新状态与周期(0.3.0:自适应从插件收回宿主)。
-     * 参数全部来自服务器配置(AppConfig 已钳制);决策与电量档写进持久日志,事故可回查。
-     */
-    private fun updateAdaptive(cfg: AppConfig, newest: PluginRecord) {
-        if (!cfg.adaptive.enabled) {
-            prefs.highFrequency = false
-            prefs.idleIntervalMin = (cfg.recordIntervalSec / 60).coerceAtLeast(1)
-            return
-        }
-        val fix = try {
-            val d = JSONObject(newest.data)
-            Triple(d.getDouble("lat"), d.getDouble("lon"), if (d.isNull("acc")) null else d.optDouble("acc"))
-        } catch (e: JSONException) {
-            L.w("adaptive: cannot parse location record", e)
-            return
-        }
-        val prev = if (prefs.lastFixLat == 0.0 && prefs.lastFixLon == 0.0) null
-        else AdaptiveSnapshot(prefs.lastFixLat, prefs.lastFixLon, prefs.lastFixAcc, prefs.stationaryCount, prefs.highFrequency)
-        val snap = PowerSnap.read(this)
-        val decision = Adaptive.decide(
-            prev, fix.first, fix.second, fix.third,
-            PowerSnap.hourOfDay(), cfg.adaptive, cfg.intervals, cfg.fixedLocations, PowerSnap.tier(snap),
-        )
-        decision.snapshot?.let {
-            prefs.lastFixLat = it.lat
-            prefs.lastFixLon = it.lon
-            prefs.lastFixAcc = it.acc
-            prefs.lastFixTs = newest.ts
-            prefs.stationaryCount = it.stationaryCount
-            prefs.highFrequency = it.highFrequency
-        }
-        if (decision.snapshot?.highFrequency != true) prefs.idleIntervalMin = decision.intervalMin
-        L.i("adaptive: ${decision.reason} interval=${decision.intervalMin}min batt=${snap.pct}%${if (snap.charging) "/chg" else ""}${if (snap.low) "/LOW" else ""}")
     }
 
     /**
@@ -490,7 +263,7 @@ class TrackerService : Service() {
         } else {
             prefs.idleDueAt = 0
             setMotionProbe(false)
-            val intervalSec = effectiveIntervalSec(cfg)
+            val intervalSec = collection.effectiveIntervalSec(cfg)
             Scheduler.scheduleAt(this, Plan.nextTickAt(prefs.lastTickAt, intervalSec, now))
         }
     }
@@ -643,8 +416,12 @@ class TrackerService : Service() {
                 startForeground(NOTIF_ID, n)
             }
             isForeground = true
+            isForegroundActive = true
+            prefs.lastStartFailure = null
+            prefs.lastServiceHeartbeatAt = System.currentTimeMillis()
             true
         } catch (e: Exception) {
+            prefs.lastStartFailure = "foreground_start_failed:${e.javaClass.simpleName}: ${e.message}".take(160)
             L.w("startForeground failed", e)
             false
         }
@@ -674,19 +451,19 @@ class TrackerService : Service() {
 
         private const val CHANNEL_ID = "tracker"
         private const val NOTIF_ID = 1
-        private const val BATCH_SIZE = 500
-        private const val MAX_ROUNDS = 10
-        private const val WAKE_MARGIN_MS = 120_000L
         private const val WAKE_UPLOAD_MS = 180_000L
         private const val RETRY_NOT_ELIGIBLE_MS = 30 * 60_000L
         private const val MOTION_PROBE_MAX_LATENCY_US = 10_000_000       // 计步事件允许系统合并 10s 再送
         private const val STEP_TICK_MIN_INTERVAL_MS = 5 * 60_000L        // 探针触发 tick 的限频,防步数风暴
         const val FLOOR_PERIOD_SEC = 15 * 60                             // 与 Schedule 的 15 分钟地板一致
-        private const val LOG_BUDGET_BYTES = 36_000   // 单次上报带的日志上限(服务端还会二次限流)
 
         /** 进程内标志:服务实例是否存活(UI 自愈用) */
         @Volatile
         var isRunning = false
+            private set
+
+        @Volatile
+        var isForegroundActive = false
             private set
 
         /** 拉起前台服务。失败(系统不允许后台启动等)返回 false,由调用方兜底。 */
@@ -694,6 +471,10 @@ class TrackerService : Service() {
             context.startForegroundService(Intent(context, TrackerService::class.java).setAction(action))
             true
         } catch (e: Exception) {
+            runCatching {
+                Prefs.get(context.applicationContext).lastStartFailure =
+                    "service_start_rejected:${e.javaClass.simpleName}: ${e.message}".take(160)
+            }
             L.w("cannot start service ($action): $e")
             false
         }

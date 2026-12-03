@@ -5,8 +5,8 @@ import android.content.SharedPreferences
 
 /**
  * 解锁前可读的最小调度态镜像(device-protected storage)。
- * 正常路径的写点在 Prefs 里顺带 mirror;LOCKED_BOOT 阶段凭据加密区不可用,
- * BootReceiver 只读这里决定"要不要拉服务/挂闹钟"。
+ * 这里只镜像 trackingEnabled 等启动判定，不保存服务器地址、令牌等凭据。
+ * LOCKED_BOOT 阶段 BootReceiver 只读这里决定"要不要拉服务/挂闹钟"。
  */
 internal object BootStore {
     private const val NAME = "boot-state"
@@ -18,7 +18,7 @@ internal object BootStore {
 
     private fun prefs(context: Context): SharedPreferences? = try {
         context.createDeviceProtectedStorageContext().getSharedPreferences(NAME, Context.MODE_PRIVATE)
-    } catch (t: Throwable) {
+    } catch (e: Exception) {
         L.w("boot storage unavailable", t)
         null
     }
@@ -39,6 +39,16 @@ internal object BootStore {
     } catch (t: Throwable) {
         L.w("boot store get $key failed", t)
         null
+    }
+
+    /** 旧版本曾把服务器地址和令牌镜像到 DP；锁屏前启动只需要 enabled，清除多余凭据。 */
+    fun clearCredentials(context: Context) {
+        val p = prefs(context) ?: return
+        try {
+            p.edit().remove(KEY_SERVER_URL).remove(KEY_TOKEN).apply()
+        } catch (t: Throwable) {
+            L.w("boot store credential migration failed", e)
+        }
     }
 
     fun trackingEnabled(context: Context): Boolean = get(context, KEY_ENABLED) == "1"

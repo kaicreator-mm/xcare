@@ -22,6 +22,7 @@ internal sealed interface UploadResult {
         val rejected: Int,
         val config: AppConfig?,
         val recordsAccepted: Boolean,
+        val logsAccepted: Boolean = false,
         val app: UpdateInfo?,
         val plugins: List<RemotePlugin>,
         /** 服务器确认已完成归并的旧设备 ID(v2) */
@@ -137,7 +138,7 @@ internal class Uploader(private val url: String, private val token: String) {
         JSONObject().put("raw", text)
     }
 
-    private fun parseResponse(code: Int, text: String, sent: Int): UploadResult {
+    internal fun parseResponse(code: Int, text: String, sent: Int): UploadResult {
         if (code != 200) {
             val detail = try {
                 JSONObject(text).optJSONObject("error")?.optString("message")
@@ -147,7 +148,7 @@ internal class Uploader(private val url: String, private val token: String) {
             return UploadResult.Failure("HTTP $code" + (detail?.let { ": $it" } ?: ""))
         }
         val obj = JSONObject(text)
-        if (!obj.optBoolean("ok", true)) {
+        if (!obj.optBoolean("ok", false)) {
             return UploadResult.Failure(obj.optJSONObject("error")?.optString("message") ?: "服务器拒绝")
         }
         val merged = obj.optJSONArray("mergedDevices")?.let { arr ->
@@ -157,7 +158,8 @@ internal class Uploader(private val url: String, private val token: String) {
             accepted = obj.optInt("accepted", sent),
             rejected = obj.optInt("rejected", 0),
             config = AppConfig.fromJson(obj.optJSONObject("config")),
-            recordsAccepted = obj.has("recordsAccepted"),
+            recordsAccepted = obj.optBoolean("recordsAccepted", false),
+            logsAccepted = obj.optBoolean("logsAccepted", false),
             app = UpdateInfo.fromJson(obj.optJSONObject("app")),
             plugins = RemotePlugin.parseAll(obj.optJSONArray("plugins")),
             mergedDevices = merged,

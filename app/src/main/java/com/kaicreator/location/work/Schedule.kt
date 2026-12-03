@@ -35,8 +35,8 @@ internal object Schedule {
                 .setInitialDelay(2, TimeUnit.MINUTES)
                 .addTag("xcare")
                 .build()
-            // UPDATE:配置变了能拿到新的间隔;重复调用不堆积
-            wm.enqueueUniquePeriodicWork(FLOOR_WORK, ExistingPeriodicWorkPolicy.UPDATE, req)
+            // KEEP:地板周期固定，重复启动不重置初始延迟或制造调度抖动
+            wm.enqueueUniquePeriodicWork(FLOOR_WORK, ExistingPeriodicWorkPolicy.KEEP, req)
         } catch (t: Throwable) {
             com.kaicreator.location.core.L.w("work floor schedule failed", t)
         }
@@ -49,7 +49,7 @@ internal object Schedule {
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 2, TimeUnit.MINUTES)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(UPLOAD_WORK, ExistingWorkPolicy.REPLACE, req)
+            WorkManager.getInstance(context).enqueueUniqueWork(UPLOAD_WORK, ExistingWorkPolicy.KEEP, req)
         } catch (t: Throwable) {
             com.kaicreator.location.core.L.w("work upload schedule failed", t)
         }

@@ -1,0 +1,174 @@
+package com.kaicreator.location.core
+
+import android.content.Context
+import android.os.Build
+import com.kaicreator.location.data.Db
+import com.kaicreator.location.plugin.PluginManager
+import java.util.concurrent.locks.ReentrantLock
+
+internal enum class SyncOutcome {
+    SUCCESS,
+    NO_WORK,
+    OFFLINE,
+    RETRY,
+    BUSY,
+}
+
+/**
+ * 统一数据同步通道。TrackerService 可处理控制面更新；UploadWorker 只发送已落库数据，
+ * 不启动定位前台服务，也不安装 APK 或更新插件运行时。
+ *
+ * Service 与 Worker 在同一应用进程内通过单一 gate 串行化，避免并发重复发送同一批次。
+ */
+internal object SyncCoordinator {
+    private val gate = ReentrantLock()
+    private const val BATCH_SIZE = 500
+    private const val MAX_ROUNDS = 10
+    private const val LOG_BUDGET_BYTES = 36_000
+
+    fun hasPending(context: Context): Boolean {
+        val app = context.applicationContext
+        val prefs = Prefs.get(app)
+        val db = Db.get(app)
+        if (db.pendingCount() > 0 || db.pendingRecordCount() > 0) return true
+        return prefs.config.logLevel != AppConfig.LOG_OFF &&
+            L.readSince(prefs.logCursor, LOG_BUDGET_BYTES, prefs.config.logLevel).first.isNotEmpty()
+    }
+
+    fun run(
+        context: Context,
+        force: Boolean,
+        applyControlPlane: Boolean,
+        pluginManager: PluginManager? = null,
+        onConfigApplied: ((AppConfig) -> Unit)? = null,
+    ): SyncOutcome {
+        if (!gate.tryLock()) return SyncOutcome.BUSY
+        try {
+            val app = context.applicationContext
+            val prefs = Prefs.get(app)
+            val db = Db.get(app)
+            val cfg = prefs.config
+            val (logEntries, logMaxSeq) = if (cfg.logLevel == AppConfig.LOG_OFF) {
+                emptyList<L.Entry>() to prefs.logCursor
+            } else {
+                L.readSince(prefs.logCursor, LOG_BUDGET_BYTES, cfg.logLevel)
+            }
+            val pending = db.pendingCount() + db.pendingRecordCount() + logEntries.size
+            val now = System.currentTimeMillis()
+            if (!force && !Plan.uploadDue(pending, prefs.nextAttemptAt, now)) return SyncOutcome.NO_WORK
+            if (!Net.online(app)) {
+                L.d("sync: offline; queued data remains local")
+                return SyncOutcome.OFFLINE
+            }
+
+            val uploader = Uploader(prefs.serverUrl, prefs.token)
+            val legacy = prefs.legacyDeviceIds()
+            var rounds = 0
+            var handledControlPlane = false
+            var recordsSupported: Boolean? = null
+            var sentAny = false
+
+            while (rounds++ < MAX_ROUNDS) {
+                val points = db.pending(BATCH_SIZE)
+                val records = if (recordsSupported == false) emptyList() else db.pendingRecords(BATCH_SIZE)
+                val logsJson = if (rounds == 1 && logEntries.isNotEmpty()) L.toJsonArray(logEntries) else null
+                val forcedEmptyReport = force && rounds == 1
+                if (points.isEmpty() && records.isEmpty() && logsJson == null && !forcedEmptyReport) break
+
+                when (val result = uploader.report(
+                    prefs.deviceId(),
+                    deviceName(),
+                    points,
+                    records,
+                    cfg,
+                    RuntimeDiagnostics.build(app, prefs, db, pluginManager),
+                    if (rounds == 1) legacy else emptyList(),
+                    logsJson,
+                )) {
+                    is UploadResult.Failure -> {
+                        recordFailure(prefs, result.message)
+                        return SyncOutcome.RETRY
+                    }
+
+                    is UploadResult.Success -> {
+                        if (result.accepted + result.rejected < points.size) {
+                            recordFailure(prefs, "incomplete point acknowledgement")
+                            L.w("sync response did not acknowledge the complete point batch")
+                            return SyncOutcome.RETRY
+                        }
+
+                        val doneAt = System.currentTimeMillis()
+                        if (points.isNotEmpty()) db.markSynced(points.map { it.ts }, doneAt)
+                        recordsSupported = result.recordsAccepted
+                        if (result.recordsAccepted && records.isNotEmpty()) {
+                            db.markRecordsSynced(records, doneAt)
+                        }
+                        val uploadInterval = if (applyControlPlane) {
+                            result.config?.uploadIntervalSec ?: cfg.uploadIntervalSec
+                        } else {
+                            cfg.uploadIntervalSec
+                        }
+                        prefs.nextAttemptAt = Plan.nextAttemptAfterSuccess(doneAt, uploadInterval)
+                        prefs.failCount = 0
+                        prefs.lastUploadOkAt = doneAt
+                        prefs.lastError = null
+
+                        if (logsJson != null) {
+                            if (result.logsAccepted && logMaxSeq > prefs.logCursor) {
+                                prefs.logCursor = logMaxSeq
+                                L.i("logs shipped: ${logEntries.size} (cursor -> $logMaxSeq)")
+                            } else if (!result.logsAccepted) {
+                                L.w("server did not acknowledge logs; log cursor retained")
+                            }
+                        }
+                        if (result.mergedDevices.isNotEmpty()) {
+                            prefs.ackMergedDevices(result.mergedDevices)
+                            L.i("legacy devices merged on server: ${result.mergedDevices}")
+                        }
+                        L.i(
+                            "upload ok: points=${points.size} records=${records.size}" +
+                                if (records.isNotEmpty() && !result.recordsAccepted) {
+                                    " (server did not acknowledge plugin records; kept local)"
+                                } else ""
+                        )
+
+                        if (applyControlPlane && !handledControlPlane) {
+                            handledControlPlane = true
+                            result.config?.let { newConfig ->
+                                if (newConfig != prefs.config) {
+                                    if (onConfigApplied != null) onConfigApplied(newConfig)
+                                    else prefs.config = newConfig
+                                }
+                            }
+                            AppUpdate.onReport(app, result.app)
+                            if (result.plugins.isNotEmpty() && pluginManager?.isInitialized == true) {
+                                pluginManager.sync(result.plugins, prefs.serverUrl, prefs.token)
+                            }
+                        }
+                        sentAny = true
+                    }
+                }
+
+                if (points.isEmpty() && records.isEmpty()) break
+            }
+            return if (sentAny) SyncOutcome.SUCCESS else SyncOutcome.NO_WORK
+        } catch (e: Exception) {
+            val prefs = Prefs.get(context.applicationContext)
+            recordFailure(prefs, e.toString())
+            L.w("sync coordinator failed", e)
+            return SyncOutcome.RETRY
+        } finally {
+            gate.unlock()
+        }
+    }
+
+    private fun recordFailure(prefs: Prefs, message: String) {
+        val count = prefs.failCount + 1
+        prefs.failCount = count
+        prefs.nextAttemptAt = Plan.nextAttemptAfterFailure(System.currentTimeMillis(), count)
+        prefs.lastError = message.take(200)
+        L.w("upload failed ($count): ${message.take(160)}")
+    }
+
+    private fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+}

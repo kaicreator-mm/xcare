@@ -17,16 +17,32 @@ internal object Scheduler {
     const val ACTION_TICK = "com.kaicreator.location.TICK"
     private const val REQ_TICK = 1001
 
-    fun scheduleAt(context: Context, triggerAtMs: Long) {
-        val am = context.getSystemService(AlarmManager::class.java) ?: return
+    fun scheduleAt(context: Context, triggerAtMs: Long): Boolean {
+        val am = context.getSystemService(AlarmManager::class.java) ?: return false
         val pi = pendingIntent(context)
-        try {
-            if (canExact(am)) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
-            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+        val safeTriggerAt = triggerAtMs.coerceAtLeast(System.currentTimeMillis() + 1_000L)
+        return try {
+            if (canExact(am)) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTriggerAt, pi)
+                L.d("exact tick scheduled at=$safeTriggerAt")
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTriggerAt, pi)
+                L.d("inexact tick scheduled at=$safeTriggerAt")
+            }
+            true
         } catch (e: SecurityException) {
-            // 精确闹钟权限在 31-32 上可被用户关闭:退化为非精确,间隔会拉长但仍能工作
+            // 精确闹钟权限被关闭时退化为非精确闹钟；退化本身不代表准时执行。
             L.w("exact alarm not permitted, falling back to inexact", e)
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            runCatching {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTriggerAt, pi)
+                true
+            }.getOrElse {
+                L.w("inexact alarm scheduling failed", it)
+                false
+            }
+        } catch (e: Exception) {
+            L.w("alarm scheduling failed", e)
+            false
         }
     }
 
@@ -37,6 +53,9 @@ internal object Scheduler {
 
     fun canExact(am: AlarmManager): Boolean =
         Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+
+    fun canScheduleExact(context: Context): Boolean =
+        context.getSystemService(AlarmManager::class.java)?.let(::canExact) ?: true
 
     private fun pendingIntent(context: Context): PendingIntent =
         PendingIntent.getBroadcast(
