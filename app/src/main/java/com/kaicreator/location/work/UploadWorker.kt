@@ -22,7 +22,15 @@ class UploadWorker(context: Context, params: WorkerParameters) : Worker(context,
             val prefs = Prefs.get(app)
             ProcessExitDiagnostics.capture(app, prefs)
             if (!prefs.trackingEnabled) return Result.success()
-            when (SyncCoordinator.run(app, force = false, applyControlPlane = false)) {
+            when (
+                SyncCoordinator.run(
+                    context = app,
+                    force = false,
+                    applyControlPlane = false,
+                    shouldContinue = { !isStopped && prefs.trackingEnabled && !prefs.userStopped },
+                    ignoreBackoff = true,
+                )
+            ) {
                 SyncOutcome.SUCCESS, SyncOutcome.NO_WORK -> Result.success()
                 SyncOutcome.OFFLINE, SyncOutcome.RETRY, SyncOutcome.BUSY -> {
                     L.w("upload worker: data sync deferred; outcome will retry")
