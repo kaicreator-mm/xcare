@@ -20,7 +20,7 @@ OUT="app/src/main/assets/plugins"
 # compat-0.2.0 分支:必须与线上实际下发版本一致——0.2.0 设备当前运行 location v4
 # (AdaptiveLocationCollector,插件自调度版;v3 因 Android13 receiver 导出标志缺陷被回滚,勿回退)
 PLUGINS=(
-  "location 4 com.kaicreator.location.plugin.location.AdaptiveLocationCollector"
+  "location 100 com.kaicreator.location.plugin.location.AdaptiveLocationCollector"
   "device   1 com.kaicreator.location.plugin.device.DeviceCollector"
   "cellwifi 1 com.kaicreator.location.plugin.cellwifi.CellWifiCollector"
   "sensor   1 com.kaicreator.location.plugin.sensor.SensorCollector"

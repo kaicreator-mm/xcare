@@ -22,11 +22,16 @@ import kotlin.concurrent.withLock
 import kotlin.math.*
 
 private val CANDIDATES = listOf(LocationManager.GPS_PROVIDER, FUSED, LocationManager.NETWORK_PROVIDER)
+private val COARSE_PROVIDERS = listOf(FUSED, LocationManager.NETWORK_PROVIDER)
 private const val FUSED = "fused"
 private const val GOOD_ACCURACY_M = 30f
 private const val GRACE_MS = 8_000L
 private const val STALE_MAX_MS = 30 * 60_000L
 private const val FUTURE_TOLERANCE_MS = 5 * 60_000L
+// v100(自 v6 移植):粗测先行参数
+private const val COARSE_TIMEOUT_MS = 10_000L
+private const val COARSE_REUSE_MS = 3 * 60_000L
+private const val PREFS_NAME = "loc_collector_v100"
 
 /**
  * 自适应定位采集插件（0.2.0 兼容，不需要升级 APP）：
@@ -35,6 +40,12 @@ private const val FUTURE_TOLERANCE_MS = 5 * 60_000L
  * - 静止检测：连续 3 次距离 < 200 米 → 低频采集
  * - 固定点优化：在家/办公室等固定点，夜间超低频（2 小时），白天低频（30 分钟）
  * - 服务器端参数优化：通过 HostApi.settings() 读取服务器下发的参数和固定点配置
+ *
+ * v100 增量（0.2.0 兼容线专属序列，与主线 v5/v6 版本号永不冲突）：
+ * - 粗测先行（移植自 v6）：每轮先用 network/fused（≤10s，不开 GPS）与上轮位置比对，
+ *   相近且精度可靠 → 直接记粗点，GPS 零点火；疑似移动/无历史/粗测失败 → 走原有精测全流程
+ * - 粗测参考态存插件自有 SharedPreferences（跨进程持久；0.2.0 宿主不传 lastFix，不依赖新键）
+ * - 取位失败不再掐断自调度链（v4 缺陷：return 前补挂 normal 周期闹钟）
  */
 class AdaptiveLocationCollector : Collector {
 
@@ -70,7 +81,12 @@ class AdaptiveLocationCollector : Collector {
             receiverRegistered = true
         }
 
-        val location = getLocation(context, settings) ?: return emptyList()
+        val location = collectWithCoarse(host, context, settings) ?: run {
+            // v100 修复:取位失败也重排闹钟,自调度链不断(v4 原缺陷直接 return)
+            val normalFallback = settings?.optJSONObject("intervals")?.optInt("normal", 15) ?: 15
+            scheduleNextCollect(context, normalFallback * 60_000L)
+            return emptyList()
+        }
 
         // 读取服务器下发的参数
         val adaptiveEnabled = settings?.optJSONObject("adaptive")?.optBoolean("enabled", true) ?: true
@@ -159,6 +175,114 @@ class AdaptiveLocationCollector : Collector {
         lastTimestamp = location.time
 
         return listOf(CollectRecord(location.time, locationToJson(location)))
+    }
+
+    /**
+     * v100 粗测先行(逻辑同主线 v6,判定内联以兼容 0.2.0 宿主——其 settings() 无 coarse 键,
+     * 全部走内置默认 gate=200/maxAcc=400):
+     * 1) 有历史(插件自存 prefs)→ network/fused 粗测;
+     * 2) 粗测可靠且位移 ≤gate → 直接返回粗点(GPS 不启动);粗测不可靠也返回粗点
+     *    (交给下方既有的 ">200m 跳过判断" 弱定位分支,同样不白开 GPS);
+     * 3) 疑似移动/无历史/无粗测来源 → 走原有 getLocation 精测。
+     */
+    private fun collectWithCoarse(host: HostApi, context: Context, settings: JSONObject?): Location? {
+        val gate = settings?.optDouble("coarseGateMeters", 200.0) ?: 200.0
+        val maxAcc = settings?.optDouble("coarseMaxAccMeters", 400.0) ?: 400.0
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lastLat = sp.getString("last_lat", null)?.toDoubleOrNull()
+        val lastLon = sp.getString("last_lon", null)?.toDoubleOrNull()
+        if (lastLat != null && lastLon != null) {
+            val net = try {
+                quickCoarse(context)
+            } catch (e: Exception) {
+                host.log("coarse fix failed: $e")
+                null
+            }
+            if (net != null) {
+                val acc = if (net.hasAccuracy()) net.accuracy.toDouble() else null
+                val dist = distanceMeters(lastLat, lastLon, net.latitude, net.longitude)
+                val skip = acc == null || acc > maxAcc || dist <= gate
+                if (skip) {
+                    saveCoarseState(sp, net)
+                    host.log("coarse ${dist.toInt()}m acc=${acc?.toInt() ?: "-"} -> skip GPS")
+                    return net
+                }
+                host.log("coarse ${dist.toInt()}m -> precise GPS")
+            }
+        }
+        val precise = getLocation(context, settings)
+        if (precise != null) saveCoarseState(sp, precise)
+        return precise
+    }
+
+    private fun saveCoarseState(sp: android.content.SharedPreferences, loc: Location) {
+        try {
+            sp.edit()
+                .putString("last_lat", loc.latitude.toString())
+                .putString("last_lon", loc.longitude.toString())
+                .putLong("last_ts", System.currentTimeMillis())
+                .apply()
+        } catch (e: Exception) {
+            // 状态写失败只影响下一轮粗判,不丢本轮数据
+        }
+    }
+
+    /** 粗测:较新 network/fused 已知位直接复用,否则起监听等第一个定位,≤10s,不开 GPS */
+    private fun quickCoarse(context: Context): Location? {
+        val lm = context.getSystemService(LocationManager::class.java) ?: return null
+        val now = SystemClock.elapsedRealtime()
+        COARSE_PROVIDERS.mapNotNull { p ->
+            try { lm.getLastKnownLocation(p) } catch (e: Exception) { null }
+        }.filter { it.latitude.isFinite() && it.longitude.isFinite() }
+            .minByOrNull { (now * 1_000_000L - it.elapsedRealtimeNanos) / 1_000_000L }
+            ?.takeIf { (now * 1_000_000L - it.elapsedRealtimeNanos) / 1_000_000L in 0..COARSE_REUSE_MS }
+            ?.let { return it }
+
+        val providers = COARSE_PROVIDERS.filter {
+            try { it in lm.allProviders && lm.isProviderEnabled(it) } catch (e: Exception) { false }
+        }
+        if (providers.isEmpty()) return null
+        val state = State()
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                state.lock.withLock {
+                    val cur = state.best
+                    if (cur == null || location.accuracy < cur.accuracy) state.best = location
+                    state.done = true
+                    state.changed.signalAll()
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onStatusChanged(provider: String, status: Int, extras: Bundle) = Unit
+
+            @Deprecated("Deprecated in Java")
+            override fun onProviderEnabled(provider: String) = Unit
+
+            @Deprecated("Deprecated in Java")
+            override fun onProviderDisabled(provider: String) = Unit
+        }
+        try {
+            for (p in providers) lm.requestLocationUpdates(p, 0L, 0f, listener, Looper.getMainLooper())
+            state.lock.withLock {
+                val deadline = SystemClock.elapsedRealtime() + COARSE_TIMEOUT_MS
+                while (!state.done) {
+                    val wait = deadline - SystemClock.elapsedRealtime()
+                    if (wait <= 0) break
+                    try {
+                        state.changed.awaitNanos(wait * 1_000_000L)
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+                return state.best
+            }
+        } catch (e: Exception) {
+            return null
+        } finally {
+            try { lm.removeUpdates(listener) } catch (_: Exception) {}
+        }
     }
 
     /** 插件自己设置下一次采集的闹钟 */
