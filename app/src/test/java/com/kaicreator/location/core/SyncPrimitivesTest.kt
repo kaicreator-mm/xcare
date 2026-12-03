@@ -38,10 +38,21 @@ class SyncPrimitivesTest {
     }
 
     @Test
+    fun explicitNegativeAcksRetryButMissingLegacyAcksDoNot() {
+        assertTrue(SyncAckPolicy.retryRecords(2, ackPresent = true, accepted = false))
+        assertFalse(SyncAckPolicy.retryRecords(2, ackPresent = false, accepted = false))
+        assertTrue(SyncAckPolicy.retryLogs(3, ackPresent = true, accepted = false))
+        assertFalse(SyncAckPolicy.retryLogs(3, ackPresent = false, accepted = false))
+        assertFalse(SyncAckPolicy.retryLogs(0, ackPresent = true, accepted = false))
+    }
+
+    @Test
     fun batchAckRequiresEveryPointToBeAccountedFor() {
         assertTrue(SyncBatchAck.pointsComplete(expected = 10, accepted = 9, rejected = 1))
         assertFalse(SyncBatchAck.pointsComplete(expected = 10, accepted = 9, rejected = 0))
         assertFalse(SyncBatchAck.pointsComplete(expected = 10, accepted = 10, rejected = -1))
+        assertFalse(SyncBatchAck.pointsComplete(expected = 10, accepted = 10, rejected = 1))
+        assertFalse(SyncBatchAck.pointsComplete(expected = 10, accepted = -1, rejected = 11))
         assertTrue(SyncBatchAck.pointsComplete(expected = 0, accepted = 0, rejected = 0))
     }
 }
