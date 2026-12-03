@@ -134,8 +134,8 @@ func TestReportV2FullPipeline(t *testing.T) {
 	// v2 首报:携带 legacy + logs
 	w := postReport(t, e, map[string]interface{}{
 		"v": 2, "deviceId": "a-androidid", "deviceName": "Xiaomi", "appVersion": "0.3.0", "appVersionCode": 3,
-		"points": []map[string]interface{}{{"ts": now, "lat": 1, "lon": 2}},
-		"records": []map[string]interface{}{{"plugin": "device", "ts": now, "data": map[string]interface{}{"batteryPct": 90}}},
+		"points":          []map[string]interface{}{{"ts": now, "lat": 1, "lon": 2}},
+		"records":         []map[string]interface{}{{"plugin": "device", "ts": now, "data": map[string]interface{}{"batteryPct": 90}}},
 		"legacyDeviceIds": []string{"legacy-uuid"},
 		"logs":            []map[string]interface{}{{"seq": 7, "ts": now, "level": "W", "msg": "startForeground failed"}},
 	})
