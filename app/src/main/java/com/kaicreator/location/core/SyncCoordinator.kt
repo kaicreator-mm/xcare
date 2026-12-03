@@ -117,9 +117,11 @@ internal object SyncCoordinator {
                             cfg.uploadIntervalSec
                         }
                         prefs.nextAttemptAt = Plan.nextAttemptAfterSuccess(doneAt, uploadInterval)
-                        prefs.failCount = 0
+                        if (!explicitAckFailure) {
+                            prefs.failCount = 0
+                            prefs.lastError = null
+                        }
                         prefs.lastUploadOkAt = doneAt
-                        prefs.lastError = null
 
                         if (logsJson != null) {
                             if (result.logsAccepted && logMaxSeq > prefs.logCursor) {
