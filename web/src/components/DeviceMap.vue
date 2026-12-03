@@ -17,7 +17,7 @@
       <button class="btn btn--sm" :disabled="!lastTrajectoryBounds" @click="fitTrajectory">适配轨迹</button>
       <span class="spacer"></span>
       <span class="text-muted hint" v-if="selectedDevice && totalPoints">
-        范围 {{ totalPoints }} 点 · 当前缩放绘制 {{ drawnPoints }} 点
+        范围 {{ totalPoints }} 点 · 当前缩放绘制 {{ drawnPoints }} 组（相邻合并后）
       </span>
       <button class="btn btn--sm" @click="refresh">刷新</button>
     </div>
@@ -350,7 +350,9 @@ async function loadTrajectory() {
     if (dev !== selectedDevice.value) return // 响应回来前已切走
     const points = (resp.data.points || []).slice().sort((a, b) => a.ts - b.ts)
     totalPoints.value = resp.data.total ?? points.length
-    drawTrajectory(points)
+    // 相邻时间点且空间相邻(当前缩放 ~14px)的点合并为一组展示
+    const lat0 = points.length ? points[0].lat : 31.23
+    drawTrajectory(mergeAdjacent(points, mergeThreshold(currentZoom(), lat0)))
   } catch (e) {
     console.error('load trajectory failed:', e)
   }
@@ -364,14 +366,52 @@ function lerpColor(t) {
   return `#${c.map(v => v.toString(16).padStart(2, '0')).join('')}`
 }
 
-function drawTrajectory(points) {
-  clearTrajectory()
-  if (!map || points.length === 0) return
+// ---------- 相邻合并:相邻时间点且空间距离在当前缩放 ~14px 内的点合成一组 ----------
+function approxMeters(a, b) {
+  const dLat = (b[0] - a[0]) * 111320
+  const dLon = (b[1] - a[1]) * 111320 * Math.cos((a[0] * Math.PI) / 180)
+  return Math.hypot(dLat, dLon)
+}
 
-  const latlngs = points.map(p => [p.lat, p.lon])
+function mergeThreshold(zoom, lat) {
+  const mPerPx = (156543.03392 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom
+  return Math.min(200, Math.max(8, 14 * mPerPx))
+}
+
+// points 需按 ts 升序;返回组序列(质心/时间范围/计数),连续近距点链式归并
+function mergeAdjacent(points, threshold) {
+  const out = []
+  let c = null
+  for (const p of points) {
+    if (c && approxMeters([c.lat, c.lon], [p.lat, p.lon]) <= threshold) {
+      c.lat = (c.lat * c.count + p.lat) / (c.count + 1)
+      c.lon = (c.lon * c.count + p.lon) / (c.count + 1)
+      if (p.acc != null && c.acc != null) c.acc = (c.acc * c.count + p.acc) / (c.count + 1)
+      else if (p.acc != null) c.acc = p.acc
+      if (p.spd != null) c.spd = p.spd
+      if (p.provider) c.provider = p.provider
+      c.count++
+      c.tsEnd = p.ts
+    } else {
+      c = { ...p, tsEnd: p.ts, count: 1 }
+      out.push(c)
+    }
+  }
+  return out
+}
+
+function clusterRadius(count) {
+  return 4 + Math.min(6, Math.sqrt(count) * 1.2)
+}
+
+function drawTrajectory(clusters) {
+  clearTrajectory()
+  if (!map || clusters.length === 0) return
+
+  const latlngs = clusters.map(c => [c.lat, c.lon])
   trajectoryLatLngs = latlngs
-  drawnPoints.value = points.length
-  const n = points.length
+  drawnPoints.value = clusters.length
+  const n = clusters.length
 
   if (mapType.value === 'google') {
     const line = new google.maps.Polyline({
@@ -383,21 +423,21 @@ function drawTrajectory(points) {
       map
     })
     trajectoryOverlays.push(line)
-    points.forEach((p, i) => {
+    clusters.forEach((c, i) => {
       const mk = new google.maps.Marker({
-        position: { lat: p.lat, lng: p.lon },
+        position: { lat: c.lat, lng: c.lon },
         map,
         clickable: n <= 800,
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
-          scale: 4,
+          scale: clusterRadius(c.count),
           fillColor: lerpColor(n > 1 ? i / (n - 1) : 1),
           fillOpacity: 1,
           strokeColor: '#ffffff',
           strokeWeight: 1
         }
       })
-      if (n <= 800) mk.addListener('click', () => openInfo(p))
+      if (n <= 800) mk.addListener('click', () => openInfo(c))
       trajectoryOverlays.push(mk)
     })
     const b = new google.maps.LatLngBounds()
@@ -406,38 +446,43 @@ function drawTrajectory(points) {
   } else {
     const line = L.polyline(latlngs, { color: '#4f46e5', weight: 3, opacity: 0.8 }).addTo(map)
     trajectoryOverlays.push(line)
-    points.forEach((p, i) => {
-      const mk = L.circleMarker([p.lat, p.lon], {
-        radius: 4,
+    clusters.forEach((c, i) => {
+      const mk = L.circleMarker([c.lat, c.lon], {
+        radius: clusterRadius(c.count),
         fillColor: lerpColor(n > 1 ? i / (n - 1) : 1),
         fillOpacity: 1,
         color: '#ffffff',
         weight: 1,
         opacity: 1
       }).addTo(map)
-      mk.bindPopup(pointPopup(p))
+      mk.bindPopup(clusterPopup(c))
       trajectoryOverlays.push(mk)
     })
     lastTrajectoryBounds.value = { leaflet: latlngs }
   }
 }
 
-function openInfo(p) {
+function openInfo(c) {
   const info = new google.maps.InfoWindow({
-    position: { lat: p.lat, lng: p.lon },
-    content: popupHtml(p)
+    position: { lat: c.lat, lng: c.lon },
+    content: clusterPopup(c)
   })
   info.open(map)
   trajectoryOverlays.push(info)
 }
 
-function popupHtml(p) {
-  const acc = p.acc == null ? '—' : '±' + p.acc.toFixed(0) + ' m'
-  const spd = p.spd == null ? '—' : p.spd.toFixed(1) + ' m/s'
-  return `<div style="font:13px system-ui;padding:2px 4px"><b>${formatTime(p.ts)}</b><br>坐标 ${formatCoord(p.lat)}, ${formatCoord(p.lon)}<br>精度 ${acc} · 速度 ${spd} · ${p.provider || '—'}</div>`
+function clusterPopup(c) {
+  const acc = c.acc == null ? '—' : '±' + c.acc.toFixed(0) + ' m'
+  const spd = c.spd == null ? '—' : c.spd.toFixed(1) + ' m/s'
+  const head = c.count > 1
+    ? `<b>${formatTime(c.ts)} ~ ${formatTime(c.tsEnd)}</b><br>相邻合并 ${c.count} 个点`
+    : `<b>${formatTime(c.ts)}</b>`
+  return `<div style="font:13px system-ui;padding:2px 4px">${head}<br>坐标 ${formatCoord(c.lat)}, ${formatCoord(c.lon)}<br>精度 ${acc} · 速度 ${spd} · ${c.provider || '—'}</div>`
 }
 
-function pointPopup(p) { return popupHtml(p) }
+function pointPopup(p) {
+  return clusterPopup({ ...p, tsEnd: p.ts, count: 1 })
+}
 
 function fitTrajectory() {
   const b = lastTrajectoryBounds.value
