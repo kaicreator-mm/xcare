@@ -56,7 +56,7 @@ internal object SyncCoordinator {
                 L.readSince(prefs.logCursor, LOG_BUDGET_BYTES, cfg.logLevel)
             }
             val pending = db.pendingCount() + db.pendingRecordCount() + logEntries.size
-            if (!force && pending == 0) return SyncOutcome.NO_WORK
+            if (!force && pending == 0L) return SyncOutcome.NO_WORK
             val now = System.currentTimeMillis()
             if (!force && !ignoreBackoff && !Plan.uploadDue(pending, prefs.nextAttemptAt, now)) {
                 return SyncOutcome.NO_WORK

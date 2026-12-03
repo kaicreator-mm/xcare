@@ -4,6 +4,7 @@ import android.content.Context
 import com.kaicreator.location.data.Db
 import com.kaicreator.location.plugin.PluginManager
 import com.kaicreator.location.service.TrackerService
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
