@@ -206,7 +206,7 @@ class MainActivity : Activity() {
         val pending = prefs.pendingUpdate
         return Snap(
             enabled = prefs.trackingEnabled,
-            running = TrackerService.isRunning,
+            running = TrackerService.isRunning && TrackerService.isForegroundActive,
             runtimeStatus = RuntimeDiagnostics.status(this, prefs),
             lastExitReason = prefs.lastExitReason,
             lastStartFailure = prefs.lastStartFailure,
