@@ -153,7 +153,7 @@ class MainActivity : Activity() {
         super.onResume()
         isResumed = true
         // 回到前台时自愈:已开启采集但服务没在跑(被厂商清理等)就再拉起来
-        if (prefs.trackingEnabled && Perms.hasLocation(this) && !TrackerService.isRunning) {
+        if (prefs.trackingEnabled && !prefs.userStopped && Perms.hasLocation(this) && !TrackerService.isRunning) {
             TrackerService.start(this, TrackerService.ACTION_START)
         }
         // 从“更新已就绪”的通知点进来:直接进入安装
