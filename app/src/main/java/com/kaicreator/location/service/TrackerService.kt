@@ -114,7 +114,7 @@ class TrackerService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!prefs.trackingEnabled && prefs.userStopped && intent?.action != ACTION_UPLOAD_NOW) {
+        if (prefs.userStopped && intent?.action != ACTION_UPLOAD_NOW) {
             L.i("user stop recorded; refusing automatic service restart")
             Scheduler.cancel(this)
             stopSelf()
@@ -518,6 +518,6 @@ class TrackerService : Service() {
 
         /** 是否具备自启条件:用户已开启记录,且持有定位权限 */
         fun canSelfStart(context: Context): Boolean =
-            Prefs.get(context).trackingEnabled && Perms.hasLocation(context)
+            Prefs.get(context).let { it.trackingEnabled && !it.userStopped } && Perms.hasLocation(context)
     }
 }
