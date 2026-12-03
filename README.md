@@ -87,7 +87,8 @@ npm run build             # 产物在 web/dist，由 Go 服务托管
 | 分支 `main` | 0.3.0+（协议 v2） | 当前开发线；**服务器对 v1 的支持永久保留**，撤除需要显式决策 |
 
 - 服务器端 `minProtocol=1 / maxProtocol=2` 双栈：v1 响应被测试**逐键锁定**（`main_report_test.go` 断言恰 6 键、无新字段），任何 main 上的改动破坏 v1 形态都会 CI 前在本地测试即红。
-- **插件版本双轨（compatVersion）**：`pluginRollout.<name>.compatVersion` 是 v1 协议设备的固定下发版本（当前 `location: 4`），与主线 `version`（当前 6）**互不干扰**——主线任意升迁，0.2.0 设备永远吃 v4 基线；v4 的源码在 `compat-0.2.0` 分支，重建产物与线上原始文件字节数一致（16342B）。未配置 compatVersion 的声明插件对 v1 设备不下发。版本号为两线共享的全局整数序列（v5/v6 已被主线占用），0.2.0 线未来若出修复版编号从全局序列续（语义仍是"自适应兼容基线"）。测试覆盖 `plugin_test.go`。
+- **插件版本双轨（compatVersion）**：`pluginRollout.<name>.compatVersion` 是 v1 协议设备的固定下发版本（当前 `location: 4`），与主线 `version`（当前 6）**互不干扰**——主线任意升迁，0.2.0 设备永远吃 v4 基线；v4 的源码在 `compat-0.2.0` 分支，重建产物与线上原始文件字节数一致（16342B）。未配置 compatVersion 的声明插件对 v1 设备不下发。测试覆盖 `plugin_test.go`。
+- **兼容线进化位：location v100**（`compat-0.2.0` 分支，已构建待命）：把主线 v6 的「粗测先行」移植进 v4 的 `AdaptiveLocationCollector`（保留全部 v4 行为 + 顺手修复取位失败掐断自调度链的缺陷），在 0.2.0 宿主实测 `coarse 0m acc=5 -> skip GPS` 生效。版本号用 **100+ 段**与主线个位数序列彻底分叉。`location-v100.spk` 已放服务器 `plugins/`，**未激活**——把 `compatVersion` 改成 100 即全量升级 0.2.0 设备（HONOR/ZTE），需用户明确通知。
 - 修改 0.2.0 线（如 HONOR/ZTE 需要 v4 修复版）：`git checkout compat-0.2.0` → 改代码 → `bash tools/build-plugins.sh` → 产物 spk 发布到服务器并更新 `pluginRollout`（声明版本即唯一可下发版本，见 ListOffers 语义）。
 - 两线插件包由同一套 EC 私钥签名（`signing/plugin-signing.key` 只存在于本机，仓库外双备份——分支切换不影响可签名性）。
 
