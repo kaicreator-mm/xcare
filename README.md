@@ -13,7 +13,7 @@
 **目标**：在用户授权和 Android 系统允许的范围内，提高后台采集可用性、异常可诊断性、恢复能力和数据送达可靠性；不承诺进程永不被系统回收，也不绕过用户停止或权限限制。
 
 - **RuntimeStatus** 区分未启用、用户停止、缺少定位权限、等待启动、系统中断、能力降级和正常运行；运行状态根据当前 Service/Foreground 状态与权限实时计算，不依赖陈旧的持久化 RUNNING 标志。
-- Android 11 / API 30+ 采集 ApplicationExitInfo 最近退出原因，并通过现有诊断上报通道记录 LOW_MEMORY、CRASH、ANR、USER_STOPPED 等原因。
+- Android 11 / API 30+ 采集 ApplicationExitInfo 最近退出原因，并通过现有诊断上报通道记录 LOW_MEMORY、CRASH、ANR、USER_REQUESTED 等原因；不把可能代表“从最近任务移除”的通用退出原因误判为应用内明确停止。
 - 将插件采集/落库移入 CollectionCoordinator；TrackerService 聚焦前台服务生命周期、通知、调度入口和唤醒锁。
 - UploadWorker 直接发送 SQLite 中已持久化的数据，不再为上传启动定位前台服务；Service 与 Worker 共用单进程同步 gate，避免并发重复发送。
 - 上传数据面与应用/插件更新控制面分离：Worker 不会在后台安装 APK 或改变插件运行时。
