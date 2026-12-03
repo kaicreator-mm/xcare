@@ -19,7 +19,7 @@
 - 上传数据面与应用/插件更新控制面分离：Worker 不会在后台安装 APK 或改变插件运行时。
 - 服务端对插件记录和日志分别返回真实 ACK；客户端只在收到显式 true 后推进对应本地确认状态。v1 不增加 logsAccepted 字段，保持旧协议响应兼容。
 - WorkManager 使用 KEEP 避免重复启动时重置地板延迟；精确闹钟不可用时明确退化为非精确调度并记录诊断。
-- Device Protected Storage 只保留开机前需要的最小调度开关，清除旧版镜像的服务器地址和令牌。
+- Device Protected Storage 只保留开机前需要的 trackingEnabled 开关；旧版镜像的设备 ID、服务器地址和令牌都会清除。
 
 版本兼容：保留 applicationId、稳定设备 ID、插件契约、SQLite 数据格式及协议 v1/v2；targetSdk 保持 34。本版本不增加保活 SDK、多进程守护或绕过系统限制的机制。模拟器/真机验收需由本地 Agent 按独立验证任务执行，不以 JVM 单测替代。
 
