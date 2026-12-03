@@ -41,6 +41,7 @@ internal object SyncCoordinator {
         pluginManager: PluginManager? = null,
         onConfigApplied: ((AppConfig) -> Unit)? = null,
         shouldContinue: () -> Boolean = { true },
+        ignoreBackoff: Boolean = false,
     ): SyncOutcome {
         if (!gate.tryEnter()) return SyncOutcome.BUSY
         try {
@@ -55,7 +56,9 @@ internal object SyncCoordinator {
             }
             val pending = db.pendingCount() + db.pendingRecordCount() + logEntries.size
             val now = System.currentTimeMillis()
-            if (!force && !Plan.uploadDue(pending, prefs.nextAttemptAt, now)) return SyncOutcome.NO_WORK
+            if (!force && !ignoreBackoff && !Plan.uploadDue(pending, prefs.nextAttemptAt, now)) {
+                return SyncOutcome.NO_WORK
+            }
             if (!Net.online(app)) {
                 L.d("sync: offline; queued data remains local")
                 return SyncOutcome.OFFLINE
@@ -66,11 +69,12 @@ internal object SyncCoordinator {
             var rounds = 0
             var handledControlPlane = false
             var recordsAcceptedThisRun = true
+            var logsAcceptedThisRun = false
             var explicitAckFailure = false
             var sentAny = false
 
             while (rounds++ < MAX_ROUNDS) {
-                if (applyControlPlane && !shouldContinue()) break
+                if (!shouldContinue()) break
                 val points = db.pending(BATCH_SIZE)
                 val records = if (recordsAcceptedThisRun) db.pendingRecords(BATCH_SIZE) else emptyList()
                 val logsJson = if (rounds == 1 && logEntries.isNotEmpty()) L.toJsonArray(logEntries) else null
@@ -124,7 +128,8 @@ internal object SyncCoordinator {
                         prefs.lastUploadOkAt = doneAt
 
                         if (logsJson != null) {
-                            if (result.logsAccepted && logMaxSeq > prefs.logCursor) {
+                            if (result.logsAckPresent && result.logsAccepted && logMaxSeq > prefs.logCursor) {
+                                logsAcceptedThisRun = true
                                 prefs.logCursor = logMaxSeq
                                 L.i("logs shipped: ${logEntries.size} (cursor -> $logMaxSeq)")
                             } else if (!result.logsAccepted) {
@@ -164,6 +169,16 @@ internal object SyncCoordinator {
             }
             if (explicitAckFailure) {
                 recordFailure(prefs, "server explicitly rejected plugin records or application logs")
+                return SyncOutcome.RETRY
+            }
+            val remainingPoints = db.pendingCount() > 0
+            val remainingRecords = recordsAcceptedThisRun && db.pendingRecordCount() > 0
+            val remainingLogs = logsAcceptedThisRun &&
+                prefs.config.logLevel != AppConfig.LOG_OFF &&
+                L.readSince(prefs.logCursor, LOG_BUDGET_BYTES, prefs.config.logLevel).first.isNotEmpty()
+            if (remainingPoints || remainingRecords || remainingLogs) {
+                // 当前轮次已确认的数据安全落库；剩余批次交给 WorkManager 继续处理。
+                prefs.nextAttemptAt = System.currentTimeMillis()
                 return SyncOutcome.RETRY
             }
             return if (sentAny) SyncOutcome.SUCCESS else SyncOutcome.NO_WORK
