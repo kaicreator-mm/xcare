@@ -36,16 +36,20 @@
       </header>
 
       <main class="main" :class="{ 'main--flush': currentTab === 'map' }">
-        <DeviceMap v-if="currentTab === 'map'" :initial-device="mapDevice" />
-        <DeviceList
-          v-else-if="currentTab === 'devices'"
-          @view-map="openMap"
-          @open-config="openConfig"
-          @view-logs="openLogs"
-        />
-        <PluginConfig v-else-if="currentTab === 'plugins'" :initial-device="configTarget" />
-        <DeviceHealth v-else-if="currentTab === 'health'" @view-logs="openLogs" />
-        <DeviceLogs v-else-if="currentTab === 'logs'" :initial-device="logsDevice" />
+        <!-- 只缓存 DeviceMap(script-setup 自动取文件名):切 tab 不销毁地图实例,
+             Google 计费 map load 全程只算 1 次;其余组件仍照常重建以消费 initial-device -->
+        <KeepAlive include="DeviceMap">
+          <DeviceMap v-if="currentTab === 'map'" :initial-device="mapDevice" :select-seq="mapSelectSeq" />
+          <DeviceList
+            v-else-if="currentTab === 'devices'"
+            @view-map="openMap"
+            @open-config="openConfig"
+            @view-logs="openLogs"
+          />
+          <PluginConfig v-else-if="currentTab === 'plugins'" :initial-device="configTarget" />
+          <DeviceHealth v-else-if="currentTab === 'health'" @view-logs="openLogs" />
+          <DeviceLogs v-else-if="currentTab === 'logs'" :initial-device="logsDevice" />
+        </KeepAlive>
       </main>
     </div>
   </div>
@@ -80,6 +84,8 @@ const ICONS = {
 const currentTab = ref('map')
 const logsDevice = ref('')
 const mapDevice = ref('')
+// 地图组件被 KeepAlive 复用后,"查看"同设备二次跳转不触发 prop 变化,用自增序号强制重选+重居中
+const mapSelectSeq = ref(0)
 const configTarget = ref('')
 
 const activeTab = computed(() => tabs.find(t => t.id === currentTab.value))
@@ -89,9 +95,10 @@ function openLogs(deviceId) {
   currentTab.value = 'logs'
 }
 
-// 设备页"查看":跳地图页并选中该设备(地图组件重建后按 initial-device 消费)
+// 设备页"查看":跳地图页并选中该设备(KeepAlive 复用实例,靠 select-seq 触发重选/重居中)
 function openMap(deviceId) {
   mapDevice.value = deviceId || ''
+  mapSelectSeq.value++
   currentTab.value = 'map'
 }
 

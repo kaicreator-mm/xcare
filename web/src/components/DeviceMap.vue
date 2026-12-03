@@ -87,7 +87,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { setOptions, importLibrary } from '@googlemaps/js-api-loader'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
@@ -95,7 +95,9 @@ import api from '../api'
 import { displayName, formatTime, formatCoord } from '../deviceDisplay'
 
 const props = defineProps({
-  initialDevice: { type: String, default: '' }
+  initialDevice: { type: String, default: '' },
+  // 自增序号:App 每次"查看"跳转 +1,保证同设备二次跳转也能重新选中并居中
+  selectSeq: { type: Number, default: 0 }
 })
 
 const mapEl = ref(null)
@@ -506,7 +508,8 @@ function refresh() {
   }
 }
 
-watch(selectedDevice, () => {
+// 选中设备:清旧图层 → 地图居中最后上报点 → 按缩放档位加载轨迹与历史首页
+function applySelection() {
   clearTrajectory()
   totalPoints.value = 0
   historyRows.value = []
@@ -521,6 +524,15 @@ watch(selectedDevice, () => {
   updateMarkers()
   loadTrajectory()
   loadHistoryPage(true)
+}
+
+watch(selectedDevice, applySelection)
+
+// KeepAlive 复用实例后,"查看"跳转靠 select-seq 触发(同设备二次点击也要重居中)
+watch(() => props.selectSeq, () => {
+  if (!props.initialDevice) return
+  if (selectedDevice.value === props.initialDevice) applySelection()
+  else selectedDevice.value = props.initialDevice // 触发 selectedDevice watch
 })
 
 watch(trajectoryHours, () => {
@@ -530,10 +542,23 @@ watch(trajectoryHours, () => {
 })
 
 function startAutoRefresh() {
+  stopAutoRefresh()
   refreshTimer = setInterval(() => {
     loadDevices()
   }, 30000)
 }
+
+// 切走停轮询;切回补容器尺寸(Leaflet 隐藏期间尺寸失效)并立即刷新一次设备
+onActivated(() => {
+  if (!map) return
+  if (mapType.value !== 'google' && typeof map.invalidateSize === 'function') map.invalidateSize()
+  loadDevices()
+  startAutoRefresh()
+})
+
+onDeactivated(() => {
+  stopAutoRefresh()
+})
 
 function stopAutoRefresh() {
   if (refreshTimer) {
