@@ -55,7 +55,7 @@ internal object Scheduler {
         Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
 
     fun canScheduleExact(context: Context): Boolean =
-        context.getSystemService(AlarmManager::class.java)?.let(::canExact) ?: true
+        context.getSystemService(AlarmManager::class.java)?.let(::canExact) ?: false
 
     private fun pendingIntent(context: Context): PendingIntent =
         PendingIntent.getBroadcast(
