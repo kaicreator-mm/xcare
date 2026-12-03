@@ -76,6 +76,20 @@ npm run build             # 产物在 web/dist，由 Go 服务托管
 
 未配置 key 时页面自动回退到 Leaflet，不影响使用。建议把这个 key 在 Google Cloud Console 里按 HTTP referrer 限制到 `ci.kaicreator.com`。
 
+## 长期兼容承诺与分支策略
+
+**0.2.0 是长期兼容版本线**，本仓库按线分轨：
+
+| 引用 | 内容 | 用途 |
+|---|---|---|
+| 分支 `compat-0.2.0` | 0.2.0 宿主（versionCode 2，协议 v1）+ location **v4** 自适应插件源码 + 当时的服务端/前端 | checkout 后修改、重建兼容线产物（脚本版本表已对齐线上实况：`location 4 com.kaicreator.location.plugin.location.AdaptiveLocationCollector`，v4 可从源码完整复现） |
+| 标签 `v0.2.0` | 初始快照原貌 | 追溯 |
+| 分支 `main` | 0.3.0+（协议 v2） | 当前开发线；**服务器对 v1 的支持永久保留**，撤除需要显式决策 |
+
+- 服务器端 `minProtocol=1 / maxProtocol=2` 双栈：v1 响应被测试**逐键锁定**（`main_report_test.go` 断言恰 6 键、无新字段），任何 main 上的改动破坏 v1 形态都会 CI 前在本地测试即红。
+- 修改 0.2.0 线（如 HONOR/ZTE 需要 v4 修复版）：`git checkout compat-0.2.0` → 改代码 → `bash tools/build-plugins.sh` → 产物 spk 发布到服务器并更新 `pluginRollout`（声明版本即唯一可下发版本，见 ListOffers 语义）。
+- 两线插件包由同一套 EC 私钥签名（`signing/plugin-signing.key` 只存在于本机，仓库外双备份——分支切换不影响可签名性）。
+
 ## 插件化架构
 
 ```
