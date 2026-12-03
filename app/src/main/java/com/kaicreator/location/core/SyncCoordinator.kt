@@ -42,6 +42,7 @@ internal object SyncCoordinator {
         onConfigApplied: ((AppConfig) -> Unit)? = null,
         shouldContinue: () -> Boolean = { true },
         ignoreBackoff: Boolean = false,
+        maxRounds: Int = MAX_ROUNDS,
     ): SyncOutcome {
         if (!gate.tryEnter()) return SyncOutcome.BUSY
         try {
@@ -68,13 +69,14 @@ internal object SyncCoordinator {
             val uploader = Uploader(prefs.serverUrl, prefs.token)
             val legacy = prefs.legacyDeviceIds()
             var rounds = 0
+            val roundLimit = maxRounds.coerceIn(1, MAX_ROUNDS)
             var handledControlPlane = false
             var recordsAcceptedThisRun = true
             var logsAcceptedThisRun = false
             var explicitAckFailure = false
             var sentAny = false
 
-            while (rounds++ < MAX_ROUNDS) {
+            while (rounds++ < roundLimit) {
                 if (!shouldContinue()) break
                 val points = db.pending(BATCH_SIZE)
                 val records = if (recordsAcceptedThisRun) db.pendingRecords(BATCH_SIZE) else emptyList()
