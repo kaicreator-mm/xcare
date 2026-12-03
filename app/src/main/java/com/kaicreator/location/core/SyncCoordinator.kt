@@ -40,6 +40,7 @@ internal object SyncCoordinator {
         applyControlPlane: Boolean,
         pluginManager: PluginManager? = null,
         onConfigApplied: ((AppConfig) -> Unit)? = null,
+        shouldContinue: () -> Boolean = { true },
     ): SyncOutcome {
         if (!gate.tryEnter()) return SyncOutcome.BUSY
         try {
@@ -131,7 +132,7 @@ internal object SyncCoordinator {
                                 } else ""
                         )
 
-                        if (applyControlPlane && !handledControlPlane) {
+                        if (applyControlPlane && !handledControlPlane && shouldContinue()) {
                             handledControlPlane = true
                             result.config?.let { newConfig ->
                                 if (newConfig != prefs.config) {
@@ -149,6 +150,7 @@ internal object SyncCoordinator {
                 }
 
                 if (points.isEmpty() && records.isEmpty()) break
+                if (applyControlPlane && !shouldContinue()) break
             }
             return if (sentAny) SyncOutcome.SUCCESS else SyncOutcome.NO_WORK
         } catch (e: Exception) {
