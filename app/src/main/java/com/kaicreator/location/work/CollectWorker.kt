@@ -32,11 +32,12 @@ class CollectWorker(context: Context, params: WorkerParameters) : Worker(context
         val snap = PowerSnap.read(applicationContext)
         val pending = SyncCoordinator.hasPending(applicationContext)
         val uploadDue = pending && now >= prefs.nextAttemptAt
+        val serviceActive = TrackerService.isRunning && TrackerService.isForegroundActive
         // 独立数据通道只在到期时排队，不为上传启动定位前台服务。
         if (uploadDue) Schedule.scheduleUpload(applicationContext)
-        L.i("floor: running=${TrackerService.isRunning} high=${prefs.highFrequency} idleDueIn=${(prefs.idleDueAt - now) / 1000}s pending=$pending batt=${snap.pct}%${if (snap.charging) "+chg" else ""}")
+        L.i("floor: running=$serviceActive high=${prefs.highFrequency} idleDueIn=${(prefs.idleDueAt - now) / 1000}s pending=$pending batt=${snap.pct}%${if (snap.charging) "+chg" else ""}")
 
-        if (!TrackerService.isRunning) {
+        if (!serviceActive) {
             if (!TrackerService.start(applicationContext, TrackerService.ACTION_START)) {
                 L.w("floor: service start rejected, alarm fallback in 60s")
                 Scheduler.scheduleAt(applicationContext, now + 60_000L)
