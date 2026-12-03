@@ -254,7 +254,8 @@ class TrackerService : Service() {
                     if (prefs.trackingEnabled && !prefs.userStopped &&
                         SyncCoordinator.hasPending(applicationContext)
                     ) {
-                        Schedule.scheduleUpload(applicationContext)
+                        val delayMs = (prefs.nextAttemptAt - System.currentTimeMillis()).coerceAtLeast(0L)
+                        Schedule.scheduleUpload(applicationContext, delayMs)
                     }
                 }
                 SyncOutcome.BUSY -> L.d("sync busy; another path owns the upload gate")
