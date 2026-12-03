@@ -11,7 +11,7 @@ import com.kaicreator.location.core.SyncOutcome
 
 /**
  * 独立数据同步通道：只发送已经写入 SQLite 的数据，不启动定位类型前台服务。
- * WorkManager 自身负责执行期间的任务持有和网络 CONNECTED 约束。
+ * WorkManager 自身负责 CONNECTED 约束与重试退避；Worker 不应用采集服务的上传时间门。
  */
 class UploadWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
 
@@ -21,7 +21,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : Worker(context,
         return try {
             val prefs = Prefs.get(app)
             ProcessExitDiagnostics.capture(app, prefs)
-            if (!prefs.trackingEnabled) return Result.success()
+            if (!prefs.trackingEnabled || prefs.userStopped) return Result.success()
             when (
                 SyncCoordinator.run(
                     context = app,
